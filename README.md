@@ -1,7 +1,7 @@
 <h1 align="center">
   <picture>
     <h1>sen</h1>
-    <sub><sup>19yo &bull;  student in Computer Science &bull; Self-thought Graphic Designer &bull; Hobbyist Writer</sup></sub>
+    <sub><sup>19yo &bull;  student in Computer Science &bull; Self-taught Graphic Designer &bull; Hobbyist Writer</sup></sub>
     <picture>
       <h3>xensenx</h3>
       <picture>
