@@ -17,3 +17,19 @@
     <img src="./public/assets/svgs/visit-site.svg" alt="Visit Site Button" width="250">
   </a>
 </p>
+
+<hr>
+
+<h3 align="center">Organizations</h3>
+
+<p align="center">
+  <a href="https://github.com/Secure-Smart-Sync"><img src="./public/assets/organization/sss_icon_black.svg" alt="Secure Smart Sync" title="Secure Smart Sync" width="64"></a>
+  &nbsp;&nbsp;&nbsp;
+  <a href="https://github.com/Goblect"><img src="./public/assets/organization/goblect.svg" alt="Goblect" title="Goblect" width="64"></a>
+  &nbsp;&nbsp;&nbsp;
+  <a href="https://github.com/WebXReader"><img src="./public/assets/organization/github-org-dp_5-colours.svg" alt="WebXReader" title="WebXReader" width="64"></a>
+  &nbsp;&nbsp;&nbsp;
+  <a href="https://github.com/VectorQuo"><img src="./public/assets/organization/vectorquo-finalized.svg" alt="VectorQuo" title="VectorQuo" width="64"></a>
+  &nbsp;&nbsp;&nbsp;
+  <a href="https://github.com/SenKosh"><img src="./public/assets/organization/Site_icon.svg" alt="SenKosh" title="SenKosh" width="64"></a>
+</p>
