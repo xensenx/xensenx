@@ -31,5 +31,5 @@
   &nbsp;&nbsp;&nbsp;
   <a href="https://github.com/VectorQuo"><img src="./public/assets/organization/vectorquo-finalized.svg?v=2" alt="VectorQuo" title="VectorQuo" width="64"></a>
   &nbsp;&nbsp;&nbsp;
-  <a href="https://github.com/SenKosh"><img src="./public/assets/organization/Site_icon.svg" alt="SenKosh" title="SenKosh" width="64"></a>
+  <a href="https://github.com/SenKosh"><img src="./public/assets/organization/Site_icon.svg?v=2" alt="SenKosh" title="SenKosh" width="64"></a>
 </p>
