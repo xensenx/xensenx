@@ -35,43 +35,43 @@
     <rt>
       <a href="https://github.com/Secure-Smart-Sync">
         <img src="./public/assets/organization/sss_icon_black.svg" width="64" alt="Secure Smart Sync">
-      </a>
+      </a><br>&nbsp;
     </rt>
   </ruby>
-  &nbsp;&nbsp;&nbsp;
+  &emsp;&emsp;
   <ruby>
     <sub>Goblect</sub>
     <rt>
       <a href="https://github.com/Goblect">
         <img src="./public/assets/organization/goblect.svg" width="64" alt="Goblect">
-      </a>
+      </a><br>&nbsp;
     </rt>
   </ruby>
-  &nbsp;&nbsp;&nbsp;
+  &emsp;&emsp;
   <ruby>
     <sub>WebXReader</sub>
     <rt>
       <a href="https://github.com/WebXReader">
         <img src="./public/assets/organization/github-org-dp_5-colours.svg?v=2" width="64" alt="WebXReader">
-      </a>
+      </a><br>&nbsp;
     </rt>
   </ruby>
-  &nbsp;&nbsp;&nbsp;
+  &emsp;&emsp;
   <ruby>
     <sub>VectorQuo</sub>
     <rt>
       <a href="https://github.com/VectorQuo">
         <img src="./public/assets/organization/vectorquo-finalized.svg?v=2" width="64" alt="VectorQuo">
-      </a>
+      </a><br>&nbsp;
     </rt>
   </ruby>
-  &nbsp;&nbsp;&nbsp;
+  &emsp;&emsp;
   <ruby>
     <sub>SenKosh</sub>
     <rt>
       <a href="https://github.com/SenKosh">
         <img src="./public/assets/organization/Site_icon.svg?v=2" width="64" alt="SenKosh">
-      </a>
+      </a><br>&nbsp;
     </rt>
   </ruby>
 </p>
