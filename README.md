@@ -20,7 +20,13 @@
 
 <hr>
 
-<h3 align="center">Organizations</h3>
+<h3 align="center">
+  Organizations 
+<picture>
+<code>You'd fine my best works here.</code>
+</picture>
+</h3>
+
 
 <p align="center">
   <a href="https://github.com/Secure-Smart-Sync"><img src="./public/assets/organization/sss_icon_black.svg" alt="Secure Smart Sync" title="Secure Smart Sync" width="64"></a>
