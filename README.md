@@ -31,47 +31,27 @@
 
 <p align="center">
   <ruby>
-    <sub>Secure&nbsp;Smart&nbsp;Sync</sub>
-    <rt>
-      <a href="https://github.com/Secure-Smart-Sync">
-        <img src="./public/assets/organization/sss_icon_black.svg" width="64" alt="Secure Smart Sync">
-      </a><br>&nbsp;
-    </rt>
+    <sub><sub>Secure&nbsp;Smart&nbsp;Sync</sub></sub>
+    <rt><a href="https://github.com/Secure-Smart-Sync"><img src="./public/assets/organization/sss_icon_black.svg" width="64" alt="Secure Smart Sync"></a></rt>
   </ruby>
   &emsp;&emsp;
   <ruby>
-    <sub>Goblect</sub>
-    <rt>
-      <a href="https://github.com/Goblect">
-        <img src="./public/assets/organization/goblect.svg" width="64" alt="Goblect">
-      </a><br>&nbsp;
-    </rt>
+    <sub><sub>Goblect</sub></sub>
+    <rt><a href="https://github.com/Goblect"><img src="./public/assets/organization/goblect.svg" width="64" alt="Goblect"></a></rt>
   </ruby>
   &emsp;&emsp;
   <ruby>
-    <sub>WebXReader</sub>
-    <rt>
-      <a href="https://github.com/WebXReader">
-        <img src="./public/assets/organization/github-org-dp_5-colours.svg?v=2" width="64" alt="WebXReader">
-      </a><br>&nbsp;
-    </rt>
+    <sub><sub>WebXReader</sub></sub>
+    <rt><a href="https://github.com/WebXReader"><img src="./public/assets/organization/github-org-dp_5-colours.svg?v=2" width="64" alt="WebXReader"></a></rt>
   </ruby>
   &emsp;&emsp;
   <ruby>
-    <sub>VectorQuo</sub>
-    <rt>
-      <a href="https://github.com/VectorQuo">
-        <img src="./public/assets/organization/vectorquo-finalized.svg?v=2" width="64" alt="VectorQuo">
-      </a><br>&nbsp;
-    </rt>
+    <sub><sub>VectorQuo</sub></sub>
+    <rt><a href="https://github.com/VectorQuo"><img src="./public/assets/organization/vectorquo-finalized.svg?v=2" width="64" alt="VectorQuo"></a></rt>
   </ruby>
   &emsp;&emsp;
   <ruby>
-    <sub>SenKosh</sub>
-    <rt>
-      <a href="https://github.com/SenKosh">
-        <img src="./public/assets/organization/Site_icon.svg?v=2" width="64" alt="SenKosh">
-      </a><br>&nbsp;
-    </rt>
+    <sub><sub>SenKosh</sub></sub>
+    <rt><a href="https://github.com/SenKosh"><img src="./public/assets/organization/Site_icon.svg?v=2" width="64" alt="SenKosh"></a></rt>
   </ruby>
 </p>
