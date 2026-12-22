@@ -21,7 +21,7 @@
 <hr>
 
 <h3 align="center">
-  Organizations 
+  Organizations <br>
 <picture>
 <code>You'd fine my best works here.</code>
 </picture>
