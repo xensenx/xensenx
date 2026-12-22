@@ -27,24 +27,31 @@
   </picture>
 </h3>
 
+
 <p align="center">
-  <a href="https://github.com/Secure-Smart-Sync"><img src="./public/assets/organization/sss_icon_black.svg" alt="Secure Smart Sync" title="Secure Smart Sync" width="64"></a>
-  &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-  <a href="https://github.com/Goblect"><img src="./public/assets/organization/goblect.svg" alt="Goblect" title="Goblect" width="64"></a>
-  &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-  <a href="https://github.com/WebXReader"><img src="./public/assets/organization/github-org-dp_5-colours.svg?v=2" alt="WebXReader" title="WebXReader" width="64"></a>
-  &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-  <a href="https://github.com/VectorQuo"><img src="./public/assets/organization/vectorquo-finalized.svg?v=2" alt="VectorQuo" title="VectorQuo" width="64"></a>
-  &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-  <a href="https://github.com/SenKosh"><img src="./public/assets/organization/Site_icon.svg?v=2" alt="SenKosh" title="SenKosh" width="64"></a>
-  <br>
-  <sub><sub><big><big>Secure&nbsp;Smart&nbsp;Sync</big></big></sub></sub>
-  &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-  <sub><sub><big><big>Goblect</big></big></sub></sub>
-  &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-  <sub><sub><big><big>WebXReader</big></big></sub></sub>
-  &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-  <sub><sub><big><big>VectorQuo</big></big></sub></sub>
-  &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;
-  <sub><sub><big><big>SenKosh</big></big></sub></sub>
+  <ruby>
+    <br><sub>Secure&nbsp;Smart&nbsp;Sync</sub>
+    <rt><a href="https://github.com/Secure-Smart-Sync"><img src="./public/assets/organization/sss_icon_black.svg" width="64" alt="Secure Smart Sync"></a></rt>
+  </ruby>
+  &emsp;&emsp;
+  <ruby>
+    <br><sub>Goblect</sub>
+    <rt><a href="https://github.com/Goblect"><img src="./public/assets/organization/goblect.svg" width="64" alt="Goblect"></a></rt>
+  </ruby>
+  &emsp;&emsp;
+  <ruby>
+    <br><sub>WebXReader</sub>
+    <rt><a href="https://github.com/WebXReader"><img src="./public/assets/organization/github-org-dp_5-colours.svg?v=2" width="64" alt="WebXReader"></a></rt>
+  </ruby>
+  &emsp;&emsp;
+  <ruby>
+    <br><sub>VectorQuo</sub>
+    <rt><a href="https://github.com/VectorQuo"><img src="./public/assets/organization/vectorquo-finalized.svg?v=2" width="64" alt="VectorQuo"></a></rt>
+  </ruby>
+  &emsp;&emsp;
+  <ruby>
+    <br><sub>SenKosh</sub>
+    <rt><a href="https://github.com/SenKosh"><img src="./public/assets/organization/Site_icon.svg?v=2" width="64" alt="SenKosh"></a></rt>
+  </ruby>
 </p>
+
