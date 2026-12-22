@@ -1,33 +1,3 @@
-<h1 align="center">
-  <picture>
-    <h1>Sen Kosh</h1>
-    <sub><sup>19yo &bull;  student in Computer Science &bull; Self-taught Graphic Designer &bull; Hobbyist Writer</sup></sub>
-    <picture>
-      <h3>xensenx</h3>
-      <picture>
-        <h6><i><b>Pronunciation:</b> <code>sen-sen</code></i></h6>
-      </picture>
-    </picture>
-  </picture>
-</h1>
-
-
-<p align="center">
-  <a href="https://xensenx.dev/" target="_blank" rel="noopener noreferrer">
-    <img src="./public/assets/svgs/visit-site.svg" alt="Visit Site Button" width="250">
-  </a>
-</p>
-
-<hr>
-
-<h3 align="center">
-  Organizations <br>
-<picture>
-<h6>You'd find my best works here.</h6>
-</picture>
-</h3>
-
-<br>
 
 <h1 align="center">
   <picture>
