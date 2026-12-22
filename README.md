@@ -1,6 +1,6 @@
 <h1 align="center">
   <picture>
-    <h1>sen</h1>
+    <h1>Sen Kosh</h1>
     <sub><sup>19yo &bull;  student in Computer Science &bull; Self-taught Graphic Designer &bull; Hobbyist Writer</sup></sub>
     <picture>
       <h3>xensenx</h3>
