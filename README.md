@@ -30,14 +30,42 @@
 <br>
 
 
-<p align="center">
-  <a href="https://github.com/Secure-Smart-Sync"><img src="./public/assets/organization/sss_icon_black.svg" alt="Secure Smart Sync" title="Secure Smart Sync" width="64"></a>
-  &nbsp;&nbsp;&nbsp;
-  <a href="https://github.com/Goblect"><img src="./public/assets/organization/goblect.svg" alt="Goblect" title="Goblect" width="64"></a>
-  &nbsp;&nbsp;&nbsp;
-  <a href="https://github.com/WebXReader"><img src="./public/assets/organization/github-org-dp_5-colours.svg?v=2" alt="WebXReader" title="WebXReader" width="64"></a>
-  &nbsp;&nbsp;&nbsp;
-  <a href="https://github.com/VectorQuo"><img src="./public/assets/organization/vectorquo-finalized.svg?v=2" alt="VectorQuo" title="VectorQuo" width="64"></a>
-  &nbsp;&nbsp;&nbsp;
-  <a href="https://github.com/SenKosh"><img src="./public/assets/organization/Site_icon.svg?v=2" alt="SenKosh" title="SenKosh" width="64"></a>
-</p>
+<table align="center">
+  <tr>
+    <td align="center" width="120">
+      <a href="https://github.com/Secure-Smart-Sync">
+        <img src="./public/assets/organization/sss_icon_black.svg" width="64">
+      </a>
+      <br>
+      <sub>Secure Smart Sync</sub>
+    </td>
+    <td align="center" width="120">
+      <a href="https://github.com/Goblect">
+        <img src="./public/assets/organization/goblect.svg" width="64">
+      </a>
+      <br>
+      <sub>Goblect</sub>
+    </td>
+    <td align="center" width="120">
+      <a href="https://github.com/WebXReader">
+        <img src="./public/assets/organization/github-org-dp_5-colours.svg?v=2" width="64">
+      </a>
+      <br>
+      <sub>WebXReader</sub>
+    </td>
+    <td align="center" width="120">
+      <a href="https://github.com/VectorQuo">
+        <img src="./public/assets/organization/vectorquo-finalized.svg?v=2" width="64">
+      </a>
+      <br>
+      <sub>VectorQuo</sub>
+    </td>
+    <td align="center" width="120">
+      <a href="https://github.com/SenKosh">
+        <img src="./public/assets/organization/Site_icon.svg?v=2" width="64">
+      </a>
+      <br>
+      <sub>SenKosh</sub>
+    </td>
+  </tr>
+</table>
