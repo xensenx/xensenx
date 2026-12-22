@@ -30,27 +30,48 @@
 <br>
 
 <p align="center">
-  <a href="https://github.com/Secure-Smart-Sync"><img src="./public/assets/organization/sss_icon_black.svg" width="64"></a>
-  &emsp;&emsp;
-  <a href="https://github.com/Goblect"><img src="./public/assets/organization/goblect.svg" width="64"></a>
-  &emsp;&emsp;
-  <a href="https://github.com/WebXReader"><img src="./public/assets/organization/github-org-dp_5-colours.svg?v=2" width="64"></a>
-  &emsp;&emsp;
-  <a href="https://github.com/VectorQuo"><img src="./public/assets/organization/vectorquo-finalized.svg?v=2" width="64"></a>
-  &emsp;&emsp;
-  <a href="https://github.com/SenKosh"><img src="./public/assets/organization/Site_icon.svg?v=2" width="64"></a>
-</p>
-
-<p align="center">
-  <sub>
-    Secure Smart Sync
-    &emsp;&emsp;
-    Goblect
-    &emsp;&emsp;
-    WebXReader
-    &emsp;&emsp;
-    VectorQuo
-    &emsp;&emsp;
-    SenKosh
-  </sub>
+  <ruby>
+    <sub>Secure&nbsp;Smart&nbsp;Sync</sub>
+    <rt>
+      <a href="https://github.com/Secure-Smart-Sync">
+        <img src="./public/assets/organization/sss_icon_black.svg" width="64" alt="Secure Smart Sync">
+      </a>
+    </rt>
+  </ruby>
+  &nbsp;&nbsp;&nbsp;
+  <ruby>
+    <sub>Goblect</sub>
+    <rt>
+      <a href="https://github.com/Goblect">
+        <img src="./public/assets/organization/goblect.svg" width="64" alt="Goblect">
+      </a>
+    </rt>
+  </ruby>
+  &nbsp;&nbsp;&nbsp;
+  <ruby>
+    <sub>WebXReader</sub>
+    <rt>
+      <a href="https://github.com/WebXReader">
+        <img src="./public/assets/organization/github-org-dp_5-colours.svg?v=2" width="64" alt="WebXReader">
+      </a>
+    </rt>
+  </ruby>
+  &nbsp;&nbsp;&nbsp;
+  <ruby>
+    <sub>VectorQuo</sub>
+    <rt>
+      <a href="https://github.com/VectorQuo">
+        <img src="./public/assets/organization/vectorquo-finalized.svg?v=2" width="64" alt="VectorQuo">
+      </a>
+    </rt>
+  </ruby>
+  &nbsp;&nbsp;&nbsp;
+  <ruby>
+    <sub>SenKosh</sub>
+    <rt>
+      <a href="https://github.com/SenKosh">
+        <img src="./public/assets/organization/Site_icon.svg?v=2" width="64" alt="SenKosh">
+      </a>
+    </rt>
+  </ruby>
 </p>
