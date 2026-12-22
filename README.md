@@ -23,7 +23,7 @@
 <h3 align="center">
   Organizations <br>
 <picture>
-<h3><code>You'd find my best works here.</code></h6>
+<h3>You'd find my best works here.</h6>
 </picture>
 </h3>
 
