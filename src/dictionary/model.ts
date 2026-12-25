@@ -15,18 +15,19 @@ export type Sense = {
 export type Entry = {
   id: string;
   headword: string;
-  origin: 'wordnet' | 'custom' | 'wiktionary';
+  origin: 'wordnet' | 'custom' | 'wiktionary' | 'grammar';
   partOfSpeech: string;
   pronunciations: Pronunciation[];
   senses: Sense[];
   synonyms?: string[];
   antonyms?: string[];
   etymology?: string[];
+  sourceUrl?: string;
 };
 export type Match = { entry: Entry; kind: 'exact' | 'alias' | 'explicit' | 'regular' | 'external' };
 export type Reference = { surface: string; headword: string; entryId: string };
-export type LookupRecord = { entries?: Entry[]; forms?: Reference[]; aliases?: Reference[] };
-export type Partition = Record<string, LookupRecord>;
+export type LookupRecord = { entries?: Entry[]; forms?: Reference[]; aliases?: Reference[]; regular?: string[] };
+export type Partition = { records: Record<string, LookupRecord>; related: Record<string, Entry> };
 
 export function object(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -64,7 +65,9 @@ function sense(value: unknown): value is Sense {
 
 function localEntry(value: unknown): value is Entry {
   return object(value) && text(value.id) && text(value.headword) &&
-    (value.origin === 'wordnet' || value.origin === 'custom') && text(value.partOfSpeech) &&
+    (value.origin === 'wordnet' || value.origin === 'custom' ||
+      (value.origin === 'grammar' && /^[A-Za-z]+$/.test(value.headword) &&
+        value.sourceUrl === `https://en.wiktionary.org/wiki/${value.headword}#English`)) && text(value.partOfSpeech) &&
     Array.isArray(value.pronunciations) && value.pronunciations.every(pronunciation) &&
     Array.isArray(value.senses) && value.senses.length > 0 && value.senses.every(sense);
 }
@@ -77,11 +80,16 @@ function record(value: unknown): value is LookupRecord {
   return object(value) && (value.entries !== undefined || value.forms !== undefined || value.aliases !== undefined) &&
     (value.entries === undefined || (Array.isArray(value.entries) && value.entries.every(localEntry))) &&
     (value.forms === undefined || (Array.isArray(value.forms) && value.forms.every(reference))) &&
-    (value.aliases === undefined || (Array.isArray(value.aliases) && value.aliases.every(reference)));
+    (value.aliases === undefined || (Array.isArray(value.aliases) && value.aliases.every(reference))) &&
+    optionalStrings(value.regular);
 }
 
 export function parsePartition(value: unknown): Partition {
-  if (!object(value) || !Object.values(value).every(record)) throw new Error('Invalid dictionary partition');
+  if (!object(value) || !object(value.records) || !object(value.related) ||
+    !Object.values(value.records).every(record) ||
+    !Object.entries(value.related).every(([id, entry]) => localEntry(entry) && entry.id === id)) {
+    throw new Error('Invalid dictionary partition');
+  }
   return value as Partition;
 }
 

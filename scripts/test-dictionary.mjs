@@ -11,13 +11,13 @@ const bundled = await build({
   stdin: {
     contents: `export * from './src/dictionary/local'; export * from './src/dictionary/normalize';
       export * from './src/dictionary/model'; export * from './src/dictionary/external';
-      export * from './src/dictionary/controller'; export * from './src/dictionary/generated';`,
+      export * from './src/dictionary/controller'; export * from './src/dictionary/generated'; export * from './src/dictionary/morphology';`,
     resolveDir: root,
   },
   bundle: true, write: false, platform: 'node', format: 'esm', logLevel: 'silent',
 });
 const { LocalDictionary, ExternalDictionary, DictionaryController, parseExternal, parsePartition,
-  readJson, normalize, bucketFor, externalQuery, DICTIONARY_ASSETS, BUCKET_COUNT } = await import(
+  readJson, normalize, bucketFor, externalQuery, regularCandidates, DICTIONARY_ASSETS, BUCKET_COUNT } = await import(
   `data:text/javascript;base64,${Buffer.from(bundled.outputFiles[0].contents).toString('base64')}`
 );
 
@@ -40,23 +40,38 @@ const selection = (text, editable = false, externalAllowed = true) => ({ text, e
 
 test('all canonical normalized keys, forms and aliases use the identical JavaScript contract and correct partition', async () => {
   const canonical = JSON.parse(await readFile(path.join(root, 'dictionary/processed/lookup-index.json'), 'utf8'));
+  const grammar = JSON.parse(await readFile(path.join(root, 'dictionary/grammar-vocabulary.json'), 'utf8'));
   const seen = new Set();
+  const entries = new Map();
+  const precomputed = new Map();
   for (let bucket = 0; bucket < BUCKET_COUNT; bucket++) {
     const p = parsePartition(await (await asset(`${DICTIONARY_ASSETS}/${String(bucket).padStart(4, '0')}.json`)).json());
-    for (const [key, record] of Object.entries(p)) {
+    for (const [key, record] of Object.entries(p.records)) {
       assert.equal(bucketFor(key), bucket);
       assert.ok(!seen.has(key));
       seen.add(key);
-      const words = [...new Set((record.entries || []).map(entry => entry.headword))];
+      const lexical = (record.entries || []).filter(entry => entry.origin !== 'grammar');
+      const words = [...new Set(lexical.map(entry => entry.headword))];
+      entries.set(key, lexical.map(({ id, partOfSpeech }) => ({ id, partOfSpeech })));
       assert.deepEqual(words, Object.hasOwn(canonical.headwords, key) ? canonical.headwords[key] : []);
       for (const word of words) assert.equal(normalize(word), key);
       for (const field of ['forms', 'aliases']) {
         assert.deepEqual(record[field] || [], Object.hasOwn(canonical[field], key) ? canonical[field][key] : []);
-        for (const mapping of record[field] || []) assert.equal(normalize(mapping.surface), key);
+        for (const mapping of record[field] || []) {
+          assert.equal(normalize(mapping.surface), key);
+          assert.equal(p.related[mapping.entryId].headword, mapping.headword);
+        }
       }
+      for (const id of record.regular || []) assert.equal(p.related[id].id, id);
+      if (!record.forms?.length && !record.aliases?.length) precomputed.set(key, record.regular || []);
     }
   }
-  assert.equal(seen.size, new Set(Object.values(canonical).flatMap(Object.keys)).size);
+  assert.deepEqual(seen, new Set([...Object.values(canonical).flatMap(Object.keys), ...grammar.entries.map(entry => normalize(entry.word))]));
+  for (const [key, actual] of precomputed) {
+    const expected = regularCandidates(key).flatMap(({ key: base, partsOfSpeech }) =>
+      (entries.get(base) || []).filter(entry => partsOfSpeech.includes(entry.partOfSpeech)).map(entry => entry.id));
+    assert.deepEqual(actual, expected, key);
+  }
   assert.equal(normalize(' SELF–TAUGHT\u00a0 '), 'self-taught');
   assert.equal(normalize('DON’T'), "don't");
   assert.equal(normalize('Straße'), 'strasse');
@@ -85,6 +100,11 @@ test('local coverage, case ranking, punctuation, and noun/verb/adjective morphol
   assert.equal((await dictionary.lookup('science')).matches[0].entry.senses.length, 2);
   assert.equal((await dictionary.lookup(unknown)).matches.length, 0);
   assert.equal((await dictionary.lookup('Gob-Goblect')).matches.length, 0);
+  const grammar = (await dictionary.lookup('and')).matches[0].entry;
+  assert.equal(grammar.origin, 'grammar');
+  assert.equal(grammar.sourceUrl, 'https://en.wiktionary.org/wiki/and#English');
+  assert.equal((await dictionary.lookup('IT')).matches[0].entry.origin, 'wordnet');
+  assert.equal((await dictionary.lookup('it')).matches[0].entry.origin, 'grammar');
 });
 
 test('local requests deduplicate, cache, bound memory and recover after failure', async () => {
@@ -94,18 +114,24 @@ test('local requests deduplicate, cache, bound memory and recover after failure'
   await dictionary.lookup('science');
   assert.equal(requests, 1);
   const buckets = new Set();
-  for (let i = 0; buckets.size < 24; i++) {
+  for (let i = 0; buckets.size < 54; i++) {
     const query = `nonwordtest${i}`;
     const bucket = bucketFor(query);
     if (!buckets.has(bucket)) { buckets.add(bucket); await dictionary.lookup(query); }
   }
-  assert.equal(dictionary.cache.size, 20);
+  assert.equal(dictionary.cache.size, 48);
+  for (const word of ['computer', 'wrote', 'DDR']) {
+    let count = 0;
+    const cold = new LocalDictionary(async url => { count++; return asset(url); });
+    assert.ok((await cold.lookup(word)).matches.length > 0);
+    assert.equal(count, 1, word);
+  }
   let failures = 0;
   const transient = new LocalDictionary(async url => ++failures === 1 ? json({}, 503) : asset(url));
   assert.equal((await transient.lookup('science')).incomplete, true);
   assert.equal((await transient.lookup('science')).matches[0].entry.headword, 'science');
   assert.equal(failures, 2);
-  assert.throws(() => parsePartition({ science: { entries: [{ id: '<script>' }] } }));
+  assert.throws(() => parsePartition({ records: { science: { entries: [{ id: '<script>' }] } }, related: {} }));
   await assert.rejects(readJson(json({ word: 'too large' }), 4));
 });
 

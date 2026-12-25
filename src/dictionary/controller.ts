@@ -1,11 +1,11 @@
 import { LocalDictionary } from './local';
 import { ExternalDictionary } from './external';
-import { externalQuery } from './normalize';
+import { externalQuery, lexicalQuery } from './normalize';
 import type { Match } from './model';
 
 export type SelectionQuery = { text: string; editable: boolean; externalAllowed: boolean };
 export type PanelState = {
-  status: 'closed' | 'local-loading' | 'local' | 'consent' | 'external-loading' | 'external' | 'empty' | 'local-error' | 'external-error' | 'rate-limit';
+  status: 'closed' | 'ready' | 'local-loading' | 'local' | 'consent' | 'external-loading' | 'external' | 'empty' | 'local-error' | 'external-error' | 'rate-limit';
   query: string;
   matches?: Match[];
   incomplete?: boolean;
@@ -34,6 +34,8 @@ export class DictionaryController {
   constructor(private update: (state: PanelState) => void,
     private local = new LocalDictionary(), private external = new ExternalDictionary()) {}
 
+  get isClosed() { return this.state.status === 'closed'; }
+
   private publish(state: PanelState) {
     this.state = state;
     this.update(state);
@@ -49,6 +51,19 @@ export class DictionaryController {
     this.next();
     this.selection = undefined;
     this.publish({ status: 'closed', query: '' });
+  }
+
+  open() {
+    if (this.state.status === 'closed') this.publish({ status: 'ready', query: '' });
+  }
+
+  async submit(text: string) {
+    const query = lexicalQuery(text);
+    if (!query) return;
+    // A lookup derived from an editable selection keeps that selection's restrictions
+    // for the lifetime of the panel, even if the search field is edited.
+    const fromEditor = this.selection?.editable ? this.selection : undefined;
+    await this.select({ text: query, editable: !!fromEditor, externalAllowed: fromEditor?.externalAllowed ?? true });
   }
 
   async select(selection: SelectionQuery) {

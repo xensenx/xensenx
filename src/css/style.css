@@ -513,8 +513,8 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 .contact-dialog > p { margin: 18px 0 0; color: var(--muted); font-size: 0.98rem; }
 .dialog-actions { display: flex; flex-wrap: wrap; gap: 9px; margin-top: 22px; }
 
-.dict-panel { position: fixed; z-index: 40; top: 50%; right: 0; width: min(340px, 88vw); max-height: 80vh; overflow: auto; padding: 24px 22px 22px 25px; border: 1px solid var(--line); border-right: 0; border-radius: 16px 0 0 16px; background: var(--surface); box-shadow: -8px 0 40px rgb(0 0 0 / 32%); opacity: 0; visibility: hidden; pointer-events: none; transform: translateX(100%) translateY(-50%); transition: transform 210ms cubic-bezier(0.16, 1, 0.3, 1), opacity 160ms ease, visibility 0s linear 210ms; scrollbar-width: thin; scrollbar-color: var(--muted) transparent; }
-.dict-panel.is-open { opacity: 1; visibility: visible; pointer-events: auto; transform: translateX(0) translateY(-50%); transition-delay: 0s; }
+.dict-panel { position: fixed; z-index: 40; top: 50%; right: 0; width: min(340px, 88vw); max-height: 80vh; overflow: auto; padding: 24px 22px 22px 25px; border: 1px solid var(--line); border-right: 0; border-radius: 16px 0 0 16px; background: var(--surface); box-shadow: -8px 0 40px rgb(0 0 0 / 32%); opacity: 0; visibility: hidden; pointer-events: none; transform: translateY(-50%); scrollbar-width: thin; scrollbar-color: var(--muted) transparent; }
+.dict-panel.is-open { opacity: 1; visibility: visible; pointer-events: auto; }
 .dict-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
 .dict-word { margin: 0; color: var(--text); font-size: 1.2rem; font-weight: 700; text-transform: capitalize; }
 .dict-def { padding-top: 13px; }
@@ -527,6 +527,12 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 .dict-section { margin: 13px 0 0; color: var(--muted); font-size: 0.82rem; }
 .dict-label { margin-right: 7px; }
 .dict-panel .dict-word { text-transform: none; min-width: 0; overflow-wrap: anywhere; }
+.dict-search { margin-top: 12px; }
+.dict-search-controls { display: flex; gap: 8px; margin-top: 5px; }
+.dict-search input { flex: 1; min-width: 0; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-raised); color: var(--text); font: inherit; }
+.dict-search input:focus-visible { outline: 1px solid var(--accent); }
+.dict-search-controls button { flex-shrink: 0; }
+.dict-search p { margin: 6px 0 0; color: var(--muted); font-size: 0.73rem; line-height: 1.45; }
 .dict-entry { padding: 13px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 .dict-entry-title { color: var(--text); font-size: 0.9rem; cursor: pointer; }
 .dict-entry-word { font-weight: 700; }

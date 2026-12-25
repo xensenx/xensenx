@@ -5,8 +5,10 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import subprocess
 import time
 import unicodedata
+from urllib.parse import quote
 import zlib
 
 
@@ -16,8 +18,10 @@ CANONICAL = DICTIONARY / "processed"
 PUBLIC = ROOT / "public" / "assets" / "dictionary"
 GENERATED = ROOT / "src" / "dictionary" / "generated.ts"
 REPORT = DICTIONARY / "runtime-report.json"
-TARGET_BYTES = 192 * 1024
-FORMAT_VERSION = 1
+TARGET_BYTES = 64 * 1024
+FORMAT_VERSION = 2
+MORPHOLOGY_INDEX = ROOT / "scripts" / "index-dictionary-morphology.mjs"
+MORPHOLOGY_RULES = ROOT / "src" / "dictionary" / "morphology.ts"
 LICENSE_FILES = ("ATTRIBUTION.md", "LICENSE.md", "WNDB_License.txt", "CC-BY-4.0.txt")
 
 
@@ -32,6 +36,11 @@ def encode(value):
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def source_digest(path):
+    # Source identity should survive the platform's Git line-ending conversion.
+    return digest(path.read_text(encoding="utf-8").encode("utf-8"))
 
 
 def read_verified(path, expected):
@@ -62,6 +71,34 @@ def browser_entry(word, entry):
             "partOfSpeech": entry["partOfSpeech"], "pronunciations": entry["pronunciations"], "senses": senses}
 
 
+def add_grammar(records, payload):
+    data = json.loads(payload)
+    attribution = data["attribution"]
+    require(attribution["licenseUrl"] == "https://creativecommons.org/licenses/by-sa/4.0/", "Invalid grammar license")
+    require(attribution["sourceEntryTemplate"] == "https://en.wiktionary.org/wiki/{word}#English", "Invalid grammar source")
+    ids = set()
+    for item in data["entries"]:
+        word = item["word"]
+        pos = item["partOfSpeech"]
+        require(word.isascii() and word.isalpha(), f"Invalid grammar headword: {word}")
+        require(pos in ("Article", "Conjunction", "Determiner", "Particle", "Preposition", "Pronoun"), f"Invalid grammar part of speech: {pos}")
+        definitions = item["definitions"]
+        require(isinstance(definitions, list) and definitions and all(isinstance(value, str) and value.strip() for value in definitions),
+                f"Invalid grammar definitions: {word}")
+        key = word.casefold()
+        entry_id = f"grammar:{key}:{pos.lower()}"
+        require(entry_id not in ids, f"Duplicate grammar entry: {entry_id}")
+        ids.add(entry_id)
+        entry = {"id": entry_id, "headword": word, "partOfSpeech": pos, "origin": "grammar", "pronunciations": [],
+                 "sourceUrl": attribution["sourceEntryTemplate"].format(word=quote(word)),
+                 "senses": [{"id": f"{entry_id}:{number}", "partOfSpeech": pos, "definitions": [definition],
+                             "examples": [], "synonyms": [], "antonyms": []}
+                            for number, definition in enumerate(definitions, 1)]}
+        records.setdefault(key, {}).setdefault("entries", []).append(entry)
+    return {"headwords": len({item["word"] for item in data["entries"]}), "entries": len(ids),
+            "senses": sum(len(item["definitions"]) for item in data["entries"])}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="Verify existing runtime outputs against a deterministic regeneration")
@@ -86,7 +123,7 @@ def main():
     records = {}
     counts = {"headwords": 0, "lexicalEntries": 0, "senses": 0, "definitions": 0, "examples": 0,
               "synonyms": 0, "antonyms": 0, "pronunciations": 0, "forms": 0, "aliases": 0}
-    all_entries = set()
+    all_entries = {}
     indexed_words = set()
     for normalized, headwords in index["headwords"].items():
         entries = []
@@ -95,8 +132,8 @@ def main():
             indexed_words.add(word)
             for entry in lexicon[word]:
                 require(entry["id"] not in all_entries, f"Duplicate entry {entry['id']}")
-                all_entries.add(entry["id"])
                 record = browser_entry(word, entry)
+                all_entries[entry["id"]] = record
                 entries.append(record)
                 counts["lexicalEntries"] += 1
                 counts["pronunciations"] += len(record["pronunciations"])
@@ -121,35 +158,65 @@ def main():
                 "aliases": manifest["statistics"]["indexes"]["aliasMappings"]}
     require(counts == expected, f"Runtime content accounting mismatch: {counts} != {expected}")
 
-    # Serialize each record once, then select the smallest uniform power-of-two
-    # partition count that meets the byte target. The key hash is stable in JS.
-    encoded = {key: encode(key).rstrip(b"\n") + b":" + encode(value).rstrip(b"\n") for key, value in sorted(records.items())}
-    count = 256
+    # Exact words need no speculative stem fetches. Only compatible bases are
+    # attached, with source-declared aliases/forms taking priority as before.
+    stems = {key: [[entry["id"], entry["partOfSpeech"]] for entry in record.get("entries", [])]
+             for key, record in records.items()}
+    resolved = json.loads(subprocess.run(["node", str(MORPHOLOGY_INDEX)], input=encode(stems),
+                                         stdout=subprocess.PIPE, check=True).stdout)
+    grammar_data = (DICTIONARY / "grammar-vocabulary.json").read_bytes()
+    grammar_counts = add_grammar(records, grammar_data)
+    targets = {}
+    for key, record in records.items():
+        references = [item["entryId"] for field in ("aliases", "forms") for item in record.get(field, [])]
+        if not references and key in resolved:
+            record["regular"] = resolved[key]
+            references.extend(record["regular"])
+        if references:
+            targets[key] = tuple(dict.fromkeys(references))
+
+    # Small partitions bound individual transfers. Within a partition keep one
+    # full copy per referenced entry, so aliases and irregular forms need one fetch.
+    def pair(key, value):
+        return encode(key).rstrip(b"\n") + b":" + encode(value).rstrip(b"\n")
+
+    encoded = {key: pair(key, value) for key, value in sorted(records.items())}
+    encoded_targets = {entry_id: pair(entry_id, all_entries[entry_id])
+                       for entry_id in {item for ids in targets.values() for item in ids}}
+    count = 4096
     while True:
-        sizes = [3] * count
+        buckets = [[] for _ in range(count)]
+        related = [set() for _ in range(count)]
         for key, value in encoded.items():
-            sizes[bucket_for(key, count)] += len(value) + 1
-        if max(sizes) <= TARGET_BYTES:
+            number = bucket_for(key, count)
+            buckets[number].append(value)
+            related[number].update(targets.get(key, ()))
+        asset_data = [
+            b'{"records":{' + b",".join(bucket) + b'},"related":{' +
+            b",".join(encoded_targets[item] for item in sorted(related[number])) + b"}}\n"
+            for number, bucket in enumerate(buckets)
+        ]
+        if max(map(len, asset_data)) <= TARGET_BYTES:
             break
         count *= 2
         require(count <= 8192, "Partition byte target cannot be met within the Pages file budget")
-    buckets = [[] for _ in range(count)]
-    for key, value in encoded.items():
-        buckets[bucket_for(key, count)].append(value)
-
     license_data = {name: (DICTIONARY / "licenses" / name).read_bytes() for name in LICENSE_FILES}
     casefold = {chr(i): chr(i).casefold() for i in range(0x110000) if chr(i) != chr(i).casefold()}
-    version = digest(encode({"format": FORMAT_VERSION, "canonical": digest(manifest_bytes), "generator": digest(Path(__file__).read_bytes()),
-                             "licenses": {name: digest(value) for name, value in license_data.items()}, "casefold": casefold}))[:16]
+    version = digest(encode({"format": FORMAT_VERSION, "canonical": digest(manifest_bytes), "generator": source_digest(Path(__file__)),
+                             "licenses": {name: digest(value) for name, value in license_data.items()}, "casefold": casefold,
+                             "grammar": digest(grammar_data), "regularIndex": source_digest(MORPHOLOGY_INDEX),
+                             "regularRules": source_digest(MORPHOLOGY_RULES)}))[:16]
     destination = PUBLIC / version
     max_bytes = 0
     files = {}
     seen_keys = set()
-    for number, bucket in enumerate(buckets):
+    for number, data in enumerate(asset_data):
         name = f"{number:04d}.json"
-        data = b"{" + b",".join(bucket) + b"}\n"
-        decoded = json.loads(data)
+        payload = json.loads(data)
+        decoded = payload["records"]
         require(all(bucket_for(key, count) == number and records[key] == value for key, value in decoded.items()), f"Invalid partition {name}")
+        require(payload["related"] == {item: all_entries[item] for key in decoded for item in targets.get(key, ())},
+                f"Invalid related entries in {name}")
         require(seen_keys.isdisjoint(decoded), f"Duplicate keys in {name}")
         seen_keys.update(decoded)
         max_bytes = max(max_bytes, len(data))
@@ -166,7 +233,9 @@ def main():
         compressor = zlib.compressobj(level=6, wbits=31)
         return len(compressor.compress(data)) + len(compressor.flush())
     report = {"formatVersion": FORMAT_VERSION, "version": version, "sourceManifestSha256": digest(manifest_bytes),
-              "counts": {**counts, "normalizedHeadwordKeys": len(index["headwords"]), "lookupKeys": len(records)},
+              "counts": {**counts, "normalizedHeadwordKeys": len(index["headwords"]),
+                         "canonicalLookupKeys": len(set().union(*(value.keys() for value in index.values()))), "lookupKeys": len(records)},
+              "grammar": grammar_counts, "inlineRelatedEntries": sum(map(len, related)),
               "partitions": {"count": count, "targetBytes": TARGET_BYTES, "minBytes": sizes[0], "medianBytes": sizes[count // 2],
                              "p90Bytes": sizes[int(count * .9) - 1], "maxBytes": max_bytes, "totalBytes": sum(sizes),
                              "gzipLevel6Bytes": sum(gzip_size(files[f"{number:04d}.json"]) for number in range(count))},

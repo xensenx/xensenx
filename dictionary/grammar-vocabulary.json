@@ -1,0 +1,42 @@
+{
+  "entries": [
+    {"word":"a","partOfSpeech":"Article","definitions":["Introduces one unspecified member of a class, or an example of something."]},
+    {"word":"an","partOfSpeech":"Article","definitions":["The form of the indefinite article a used before a vowel sound."]},
+    {"word":"the","partOfSpeech":"Article","definitions":["Introduces a noun phrase whose referent is identifiable in context."]},
+    {"word":"and","partOfSpeech":"Conjunction","definitions":["Joins words, phrases or clauses to express combination or addition."]},
+    {"word":"but","partOfSpeech":"Conjunction","definitions":["Introduces a contrast or an exception to what was just said."]},
+    {"word":"or","partOfSpeech":"Conjunction","definitions":["Joins alternatives, often presenting a choice."]},
+    {"word":"if","partOfSpeech":"Conjunction","definitions":["Introduces a condition on which something else depends."]},
+    {"word":"because","partOfSpeech":"Conjunction","definitions":["Introduces the reason for a statement or event."]},
+    {"word":"that","partOfSpeech":"Determiner","definitions":["Identifies a person or thing already understood, often one farther away or distinguished from this one."]},
+    {"word":"that","partOfSpeech":"Conjunction","definitions":["Introduces a subordinate clause, such as the content of something said or believed."]},
+    {"word":"which","partOfSpeech":"Pronoun","definitions":["Asks which one or ones from an identified set, or refers back to something already mentioned."]},
+    {"word":"what","partOfSpeech":"Pronoun","definitions":["Asks for the identity or nature of a thing.","Refers to the thing or things that meet a description."]},
+    {"word":"who","partOfSpeech":"Pronoun","definitions":["Asks about a person's identity.","Introduces a relative clause about a person."]},
+    {"word":"I","partOfSpeech":"Pronoun","definitions":["Identifies the speaker or writer as the subject of a clause."]},
+    {"word":"you","partOfSpeech":"Pronoun","definitions":["Refers to the person or people being addressed."]},
+    {"word":"he","partOfSpeech":"Pronoun","definitions":["Refers to a male person or animal already known from the context."]},
+    {"word":"she","partOfSpeech":"Pronoun","definitions":["Refers to a female person or animal already known from the context."]},
+    {"word":"it","partOfSpeech":"Pronoun","definitions":["Refers to an object, idea, animal or other entity already identified by context."]},
+    {"word":"we","partOfSpeech":"Pronoun","definitions":["Refers to a group including the speaker or writer, sometimes including the people being addressed."]},
+    {"word":"they","partOfSpeech":"Pronoun","definitions":["Refers to a group already known from the context.","Refers to one person whose gender is unknown, irrelevant or nonbinary."]},
+    {"word":"of","partOfSpeech":"Preposition","definitions":["Relates a noun or phrase to an origin or source, including ancestry.","Can mark separation or removal from something."]},
+    {"word":"to","partOfSpeech":"Preposition","definitions":["Indicates a direction, destination or recipient."]},
+    {"word":"to","partOfSpeech":"Particle","definitions":["Precedes a verb to mark the infinitive."]},
+    {"word":"in","partOfSpeech":"Preposition","definitions":["Indicates position or inclusion within physical, temporal or abstract limits."]},
+    {"word":"for","partOfSpeech":"Preposition","definitions":["Indicates who or what something is directed at or intended for."]},
+    {"word":"on","partOfSpeech":"Preposition","definitions":["Indicates that something rests against or touches a surface."]},
+    {"word":"with","partOfSpeech":"Preposition","definitions":["Indicates accompaniment or an additional thing."]},
+    {"word":"from","partOfSpeech":"Preposition","definitions":["Indicates a source, origin or starting point."]},
+    {"word":"at","partOfSpeech":"Preposition","definitions":["Indicates a place or event, or a point in time."]},
+    {"word":"by","partOfSpeech":"Preposition","definitions":["Indicates proximity or motion past something.","Sets a time by which something should occur."]}
+  ],
+  "attribution": {
+    "contributors": "English Wiktionary contributors",
+    "sourceEntryTemplate": "https://en.wiktionary.org/wiki/{word}#English",
+    "sourceAccess": "English Wiktionary entries, consulted directly and via https://freedictionaryapi.com/",
+    "license": "CC BY-SA 4.0",
+    "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0/",
+    "changes": "Selected and paraphrased common English grammatical senses for local display."
+  }
+}

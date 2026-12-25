@@ -96,6 +96,13 @@ async function selectEditor(word, prefix = '', suffix = '') {
   await evaluate(`(() => { const editor=document.querySelector('#mc-body');editor.focus();editor.textContent=${JSON.stringify(prefix + word + suffix)};editor.dispatchEvent(new InputEvent('input',{bubbles:true}));const range=document.createRange();range.setStart(editor.firstChild,${prefix.length});range.setEnd(editor.firstChild,${prefix.length + word.length});getSelection().removeAllRanges();getSelection().addRange(range);})()`);
 }
 
+async function submitDictionaryWord(word) {
+  await evaluate('document.querySelector("#dict-query").select()');
+  await cdp('Input.insertText', { text: word });
+  await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
+  await cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+}
+
 try {
   const port = await waitFor(async () => {
     try { return Number((await readFile(path.join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0]); } catch { return false; }
@@ -159,6 +166,7 @@ try {
   await waitPanel('Inflected form');
   assert.equal(await evaluate('document.querySelector("#mc-body").innerText'), 'running');
   await click('#dict-close');
+  await waitFor(() => evaluate('!document.querySelector(".dict-panel.is-open")'), 'panel close before reselect');
   await evaluate('getSelection().removeAllRanges()');
   await selectEditor('running');
   await waitPanel('Inflected form');
@@ -172,6 +180,10 @@ try {
   await selectEditor('zzyxprivatetestterm', 'Surrounding private text ', ' remains local');
   await waitPanel('Allow external lookup');
   assert.equal(externalRequests.length, 0, 'Editable selection must not trigger external request before consent');
+  await evaluate('document.querySelector("#dict-query").form.requestSubmit()');
+  await delay(200);
+  await waitPanel('Allow external lookup');
+  assert.equal(externalRequests.length, 0, 'Submitting an editor selection through the search field still requires consent');
   await click('.dict-panel .dict-action');
   await waitPanel('Test-only external definition');
   assert.equal(externalRequests.length, 1);
@@ -181,6 +193,9 @@ try {
   console.log('Editable consent, query-only transmission, source attribution and preserved editor text passed.');
   await click('#dict-close');
   await evaluate('getSelection().removeAllRanges(); document.querySelector("#mc-name").value="zzyxprivateperson";document.querySelector("#mc-name").focus();document.querySelector("#mc-name").select()');
+  await waitPanel('No local definition found.');
+  await evaluate('document.querySelector("#dict-query").form.requestSubmit()');
+  await delay(200);
   await waitPanel('No local definition found.');
   assert.equal(externalRequests.length, 1);
   assert.equal(await evaluate('!!document.querySelector(".dict-panel .dict-action")'), false);
@@ -204,6 +219,24 @@ try {
   await waitPanel('Test-only external definition');
   assert.equal(externalRequests.length, 2);
   console.log('Automatic public fallback passed using a controlled API response.');
+  await click('#dict-close');
+  await waitFor(() => evaluate('!document.querySelector(".dict-panel.is-open")'), 'panel close before menu');
+  await evaluate('getSelection().removeAllRanges()');
+  await click('.site-brand-trigger');
+  await click('[data-dictionary-open]');
+  await waitFor(() => evaluate('document.activeElement?.id === "dict-query"'), 'manual dictionary focus');
+  assert.match(await evaluate('document.querySelector("#dict-search-privacy").textContent'), /FreeDictionaryAPI\.com/);
+  for (const [word, definition] of [['vectorization', 'pixel-based imagery'], ['and', 'phrases or clauses']]) {
+    await submitDictionaryWord(word);
+    await waitPanel(definition);
+  }
+  assert.equal(externalRequests.length, 2, 'Common conjunctions use the local supplement');
+  assert.match(await evaluate('document.querySelector(".dict-attribution a")?.href'), /en\.wiktionary\.org\/wiki\/and#English/);
+  await submitDictionaryWord('zzyxmanualtestterm');
+  await waitPanel('Test-only external definition');
+  assert.equal(externalRequests.length, 3);
+  assert.equal(decodeURIComponent(new URL(externalRequests.at(-1)).pathname.split('/').at(-1)), 'zzyxmanualtestterm');
+  console.log('Dropdown focus, keyboard submission, editing a lookup, grammar attribution and manual fallback passed.');
   if (process.argv.includes('--live')) {
     mockApi = false;
     await cdp('Fetch.disable');
@@ -212,15 +245,15 @@ try {
     await delay(150);
     await selectPageWord('electroencephalographically');
     await waitPanel('By means of electroencephalography.');
-    assert.equal(externalRequests.length, 3);
+    assert.equal(externalRequests.length, 4);
     console.log('Live public fallback over the real browser CORS request passed.');
     await navigate('/contact/');
     await selectEditor('Electroencephalographically', 'Surrounding test text ', ' is local');
     await waitPanel('Allow external lookup');
-    assert.equal(externalRequests.length, 3, 'No capitalization retry without editable consent');
+    assert.equal(externalRequests.length, 4, 'No capitalization retry without editable consent');
     await click('.dict-panel .dict-action');
     await waitPanel('By means of electroencephalography.');
-    assert.deepEqual(externalRequests.slice(3).map(url => decodeURIComponent(new URL(url).pathname.split('/').at(-1))), ['Electroencephalographically', 'electroencephalographically']);
+    assert.deepEqual(externalRequests.slice(4).map(url => decodeURIComponent(new URL(url).pathname.split('/').at(-1))), ['Electroencephalographically', 'electroencephalographically']);
     assert.equal(await evaluate('document.querySelector("#mc-body").innerText'), 'Surrounding test text Electroencephalographically is local');
     console.log('Live capitalized contact-editor lookup passed after consent and lowercase retry.');
   }

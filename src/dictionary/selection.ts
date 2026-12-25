@@ -50,24 +50,31 @@ export function watchSelection(root: () => HTMLElement | undefined, panel: () =>
     return container ? readSelection(container, panel()) : undefined;
   };
   const inPanel = (target: EventTarget | null) => target instanceof Node && Boolean(panel()?.contains(target));
+  const inMenu = (target: EventTarget | null) => target instanceof Element && Boolean(target.closest('.site-brand-dropdown'));
   const panelFocused = () => inPanel(document.activeElement);
   const panelSelected = () => inPanel(window.getSelection()?.anchorNode ?? null);
+  const commit = () => {
+    if (panelPointer || panelFocused() || panelSelected() || pointerDown) return;
+    const selection = current();
+    const next = key(selection);
+    if (next === last) return;
+    last = next;
+    if (selection) void controller.select(selection);
+    else controller.close();
+  };
   const schedule = () => {
     clearTimeout(timer);
-    if (panelPointer || panelFocused() || panelSelected()) return;
-    const selection = current();
-    if (last && last !== key(selection)) { controller.close(); last = ''; }
-    if (pointerDown || !selection) return;
-    timer = setTimeout(() => {
-      if (panelPointer || panelFocused() || panelSelected() || pointerDown) return;
-      const next = current();
-      const nextKey = key(next);
-      if (next && nextKey !== last) { last = nextKey; void controller.select(next); }
-    }, 120);
+    if (panelPointer || panelFocused() || panelSelected() || pointerDown) return;
+    // Selection handles and keyboard shortcuts can emit several events for one change.
+    timer = setTimeout(commit, 24);
+  };
+  const selectionChanged = () => {
+    if (controller.isClosed && !panelPointer && !panelFocused() && !panelSelected()) last = '';
+    schedule();
   };
   const down = (event: PointerEvent) => {
     clearTimeout(timer);
-    panelPointer = inPanel(event.target);
+    panelPointer = inPanel(event.target) || inMenu(event.target);
     pointerDown = !panelPointer;
     if (!panelPointer) controller.close();
   };
@@ -75,13 +82,16 @@ export function watchSelection(root: () => HTMLElement | undefined, panel: () =>
     const wasPanel = panelPointer;
     pointerDown = false;
     panelPointer = false;
-    if (!wasPanel) schedule();
+    if (!wasPanel) {
+      clearTimeout(timer);
+      timer = setTimeout(commit, 0);
+    }
   };
   const escape = (event: KeyboardEvent) => {
     if (event.key === 'Escape') { clearTimeout(timer); controller.close(); }
   };
-  document.addEventListener('selectionchange', schedule);
-  document.addEventListener('select', schedule, true);
+  document.addEventListener('selectionchange', selectionChanged);
+  document.addEventListener('select', selectionChanged, true);
   document.addEventListener('pointerdown', down, true);
   document.addEventListener('pointerup', up, true);
   document.addEventListener('pointercancel', up, true);
@@ -90,8 +100,8 @@ export function watchSelection(root: () => HTMLElement | undefined, panel: () =>
   schedule();
   return () => {
     clearTimeout(timer);
-    document.removeEventListener('selectionchange', schedule);
-    document.removeEventListener('select', schedule, true);
+    document.removeEventListener('selectionchange', selectionChanged);
+    document.removeEventListener('select', selectionChanged, true);
     document.removeEventListener('pointerdown', down, true);
     document.removeEventListener('pointerup', up, true);
     document.removeEventListener('pointercancel', up, true);

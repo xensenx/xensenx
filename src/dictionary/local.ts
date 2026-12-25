@@ -1,10 +1,10 @@
 import { DATA_VERSION, MAX_PARTITION_BYTES } from './generated';
 import { bucketFor, queryVariants, normalize, spellingVariants } from './normalize';
 import { regularCandidates } from './morphology';
-import { parsePartition, readJson, type LookupRecord, type Match, type Partition, type Reference } from './model';
+import { parsePartition, readJson, type Match, type Partition } from './model';
 
 export const DICTIONARY_ASSETS = `/assets/dictionary/${DATA_VERSION}`;
-const CACHE_LIMIT = 20;
+const CACHE_LIMIT = 48;
 const TIMEOUT = 8000;
 
 export class LocalDictionary {
@@ -32,7 +32,7 @@ export class LocalDictionary {
         });
         if (!response.ok) { await response.body?.cancel(); throw new Error(`Local dictionary HTTP ${response.status}`); }
         const partition = parsePartition(await readJson(response, MAX_PARTITION_BYTES));
-        if (!Object.keys(partition).every(key => bucketFor(key) === number)) throw new Error('Dictionary partition index mismatch');
+        if (!Object.keys(partition.records).every(key => bucketFor(key) === number)) throw new Error('Dictionary partition index mismatch');
         this.cache.set(number, partition);
         while (this.cache.size > CACHE_LIMIT) this.cache.delete(this.cache.keys().next().value!);
         return partition;
@@ -45,9 +45,9 @@ export class LocalDictionary {
     return request;
   }
 
-  private async record(key: string): Promise<LookupRecord | undefined> {
+  private async record(key: string) {
     const partition = await this.partition(bucketFor(key));
-    return Object.hasOwn(partition, key) ? partition[key] : undefined;
+    return Object.hasOwn(partition.records, key) ? { record: partition.records[key], related: partition.related } : undefined;
   }
 
   async lookup(query: string, signal?: AbortSignal): Promise<{ matches: Match[]; incomplete: boolean }> {
@@ -61,33 +61,28 @@ export class LocalDictionary {
     };
     const records = await Promise.all(variants.map(safeRecord));
     signal?.throwIfAborted();
-    const found = records.findIndex(record => record && (record.entries?.length || record.aliases?.length || record.forms?.length));
+    const found = records.findIndex(Boolean);
     const selected = found >= 0 ? records[found] : undefined;
     const lookupKey = found >= 0 ? variants[found] : variants.at(-1);
-    for (const entry of selected?.entries || []) matches.set(entry.id, { entry, kind: 'exact' });
-
-    const resolve = async (refs: Reference[], kind: 'explicit' | 'alias') => {
-      await Promise.all(refs.map(async ref => {
-        const key = queryVariants(ref.headword)[0];
-        const target = await safeRecord(key);
-        const entry = target?.entries?.find(item => item.id === ref.entryId && item.headword === ref.headword);
-        if (!entry) { incomplete = true; return; }
+    if (selected) {
+      const { record, related } = selected;
+      for (const entry of record.entries || []) matches.set(entry.id, { entry, kind: 'exact' });
+      const addRelated = (id: string, kind: 'alias' | 'explicit' | 'regular', headword?: string) => {
+        const entry = Object.hasOwn(related, id) ? related[id] : undefined;
+        if (!entry || (headword !== undefined && entry.headword !== headword)) { incomplete = true; return; }
         if (!matches.has(entry.id)) matches.set(entry.id, { entry, kind });
-      }));
-    };
-    await resolve(selected?.aliases || [], 'alias');
-    signal?.throwIfAborted();
-    await resolve(selected?.forms || [], 'explicit');
-    signal?.throwIfAborted();
-
-    // Source-declared forms are authoritative. For regular forms, accept only
-    // real base lexical entries with a compatible part of speech.
-    if (lookupKey && !selected?.forms?.length && !selected?.aliases?.length) {
+      };
+      for (const ref of record.aliases || []) addRelated(ref.entryId, 'alias', ref.headword);
+      for (const ref of record.forms || []) addRelated(ref.entryId, 'explicit', ref.headword);
+      for (const id of record.regular || []) addRelated(id, 'regular');
+    } else if (lookupKey) {
+      // An unindexed spelling can still be a productive inflection. Check
+      // its possible bases in parallel and keep only compatible lexical entries.
       const candidates = regularCandidates(lookupKey);
-      const resolved = await Promise.all(candidates.map(async candidate => ({ candidate, record: await safeRecord(candidate.key) })));
+      const resolved = await Promise.all(candidates.map(async candidate => ({ candidate, base: await safeRecord(candidate.key) })));
       signal?.throwIfAborted();
-      for (const { candidate, record } of resolved) {
-        for (const entry of record?.entries || []) {
+      for (const { candidate, base } of resolved) {
+        for (const entry of base?.record.entries || []) {
           if (candidate.partsOfSpeech.includes(entry.partOfSpeech) && !matches.has(entry.id)) matches.set(entry.id, { entry, kind: 'regular' });
         }
       }
@@ -95,7 +90,7 @@ export class LocalDictionary {
     const literal = spellingVariants(query).find(spelling => normalize(spelling) === lookupKey);
     const rank = (match: Match) => [
       match.kind === 'exact' && spellingVariants(match.entry.headword)[0] === literal ? 0 : 1,
-      match.entry.origin === 'custom' ? 0 : 1,
+      match.entry.origin === 'custom' ? 0 : match.entry.origin === 'grammar' ? 1 : 2,
       { exact: 0, alias: 1, explicit: 2, regular: 3, external: 4 }[match.kind],
     ];
     const sorted = [...matches.values()].sort((a, b) => {

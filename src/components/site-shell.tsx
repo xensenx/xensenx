@@ -56,7 +56,7 @@ function activateWorkTab(root: HTMLElement, tabId: string) {
   }
 }
 
-export const SiteHeader = component$((props: { active: string }) => (
+export const SiteHeader = component$((props: { active: string; dictionaryRequest: Signal<number> }) => (
   <>
     <header class="site-header">
       <div class="site-nav-wrap">
@@ -68,6 +68,11 @@ export const SiteHeader = component$((props: { active: string }) => (
             <Link class="site-brand-menu-item" href="/about-site/">about site</Link>
             <Link class="site-brand-menu-item" href="/privacy/">privacy policy</Link>
             <Link class="site-brand-menu-item" href="/sitemap/">sitemap</Link>
+            <button class="site-brand-menu-item" type="button" data-dictionary-open aria-controls="dictionary-panel" onClick$={(_, button) => {
+              const menu = button.closest('details');
+              if (menu) menu.open = false;
+              props.dictionaryRequest.value++;
+            }}>dictionary</button>
           </nav>
         </details>
         <nav class="site-nav" aria-label="Main navigation">
@@ -179,6 +184,7 @@ export const PageView = component$((props: { path: string }) => {
   const dialogKind = useSignal<DialogKind>();
   const emailCopied = useSignal(false);
   const pageRoot = useSignal<HTMLElement>();
+  const dictionaryRequest = useSignal(0);
   const postCategory = useSignal('all');
   const location = useLocation();
   const navigate = useNavigate();
@@ -315,10 +321,11 @@ export const PageView = component$((props: { path: string }) => {
         savePreviousPage(currentUrl, window.scrollX, window.scrollY);
         await navigate(next);
       }}>
-        <SiteHeader active="" />
+        <SiteHeader active="" dictionaryRequest={dictionaryRequest} />
         <button class="page-back-button" type="button" onClick$={returnToPreviousPage}>← back</button>
-        <main class="page-not-found"><p class="eyebrow">404</p><h1>That page isn’t here.</h1><Link class="button button-primary" href="/">Return home</Link></main>
+        <main class="page-not-found" ref={pageRoot}><p class="eyebrow">404</p><h1>That page isn’t here.</h1><Link class="button button-primary" href="/">Return home</Link></main>
         <SiteFooter />
+        <DictionaryPanel pageRoot={pageRoot} path={props.path} openRequest={dictionaryRequest} />
       </div>
     );
   }
@@ -362,7 +369,7 @@ export const PageView = component$((props: { path: string }) => {
         }
       }}
     >
-      <SiteHeader active={active} />
+      <SiteHeader active={active} dictionaryRequest={dictionaryRequest} />
       <div
         class="interaction-layer"
         onInput$={(event) => {
@@ -550,7 +557,7 @@ export const PageView = component$((props: { path: string }) => {
         </div>
         <SiteFooter />
         <ContactDialog kind={dialogKind} copied={emailCopied} />
-        <DictionaryPanel pageRoot={pageRoot} path={props.path} />
+        <DictionaryPanel pageRoot={pageRoot} path={props.path} openRequest={dictionaryRequest} />
       </div>
     </div>
   );
