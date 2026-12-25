@@ -1,5 +1,5 @@
 import { LocalDictionary } from './local';
-import { ExternalDictionary } from './external';
+import type { ExternalDictionary } from './external';
 import { externalQuery, lexicalQuery } from './normalize';
 import type { Match } from './model';
 
@@ -16,14 +16,28 @@ export type PanelState = {
 };
 
 let sessionLocal: LocalDictionary | undefined;
-let sessionExternal: ExternalDictionary | undefined;
+let sessionExternal: Promise<ExternalDictionary> | undefined;
+
+const lazyExternal: Pick<ExternalDictionary, 'lookup'> = {
+  async lookup(query, signal) {
+    sessionExternal ??= import('./external').then(({ ExternalDictionary }) => new ExternalDictionary()).catch(error => {
+      sessionExternal = undefined;
+      throw error;
+    });
+    const external = await sessionExternal;
+    signal.throwIfAborted();
+    return external.lookup(query, signal);
+  },
+};
+
+export function getSessionLocal(): LocalDictionary {
+  return sessionLocal ??= new LocalDictionary();
+}
 
 // Called by the browser-only Qwik task. Route changes reuse the bounded caches,
 // but each controller owns its own consent, selection and cancellation state.
 export function createDictionaryController(update: (state: PanelState) => void): DictionaryController {
-  sessionLocal ??= new LocalDictionary();
-  sessionExternal ??= new ExternalDictionary();
-  return new DictionaryController(update, sessionLocal, sessionExternal);
+  return new DictionaryController(update, getSessionLocal(), lazyExternal);
 }
 
 export class DictionaryController {
@@ -33,7 +47,7 @@ export class DictionaryController {
   private state: PanelState = { status: 'closed', query: '' };
 
   constructor(private update: (state: PanelState) => void,
-    private local = new LocalDictionary(), private external = new ExternalDictionary()) {}
+    private local = new LocalDictionary(), private external = lazyExternal) {}
 
   get isClosed() { return this.state.status === 'closed'; }
 
@@ -107,6 +121,7 @@ export class DictionaryController {
     if (generation !== this.generation) return;
     this.abort = new AbortController();
     this.publish({ status: 'external-loading', query, externalQuery: selected });
+    const finish = this.local.beginInteraction();
     try {
       const result = await this.external.lookup(selected, this.abort.signal);
       if (generation !== this.generation) return;
@@ -115,6 +130,6 @@ export class DictionaryController {
       else this.publish({ status: 'empty', query, externalQuery: selected });
     } catch {
       if (generation === this.generation) this.publish({ status: 'external-error', query });
-    }
+    } finally { finish(); }
   }
 }

@@ -6,15 +6,17 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 const [origin, out, mode = 'selection'] = process.argv.slice(2);
-if (!origin || !out || !['selection', 'manual'].includes(mode)) {
-  throw new Error('Usage: node scripts/benchmark-dictionary.mjs ORIGIN OUTPUT.json [selection|manual]');
+if (!origin || !out || !['selection', 'manual', 'predictive', 'navigation'].includes(mode)) {
+  throw new Error('Usage: node scripts/benchmark-dictionary.mjs ORIGIN OUTPUT.json [selection|manual|predictive|navigation]');
 }
 const profile = await mkdtemp(path.join(tmpdir(), 'xensenx-dictionary-benchmark-'));
 const browser = process.env.DICTIONARY_BROWSER_PATH || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
 const child = spawn(browser, ['--headless=new', '--disable-gpu', '--no-first-run', '--disable-background-networking',
   '--window-size=1100,900', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'],
 { windowsHide: true, stdio: 'ignore' });
-const settings = { latency: 110, downloadThroughput: 8_000_000 / 8, uploadThroughput: 2_000_000 / 8, connectionType: 'cellular4g' };
+const slow = process.env.DICTIONARY_NETWORK_PROFILE === 'slow';
+const settings = slow ? { latency: 300, downloadThroughput: 1_500_000 / 8, uploadThroughput: 500_000 / 8, connectionType: 'cellular3g' } :
+  { latency: 110, downloadThroughput: 8_000_000 / 8, uploadThroughput: 2_000_000 / 8, connectionType: 'cellular4g' };
 const exact = ['computer', 'vectorization', 'language', 'signal', 'music', 'river', 'book', 'forest', 'mouse',
   'pixel', 'water', 'paint', 'red', 'quiet', 'clear', 'bright', 'soft', 'rapid', 'quickly', 'slowly', 'often',
   'inside', 'write', 'run', 'think', 'build', 'observe', 'create', 'read', 'draw', 'drive', 'look', 'cloud',
@@ -27,6 +29,7 @@ const cold = ['computer', 'vectorization', 'quiet', 'rapid', 'café', 'ice cream
 const external = ['and', 'the', 'electroencephalographically', 'doomscrolling', 'enshittification'];
 const rows = [];
 const pageLoads = [];
+const predictiveSnapshots = [];
 let socket;
 let id = 0;
 const pending = new Map();
@@ -62,7 +65,7 @@ function installTiming() {
   window.dictionaryFetches = [];
   window.fetch = function (...args) {
     const url = typeof args[0] === 'string' ? args[0] : args[0]?.url;
-    if (url?.includes('/assets/dictionary/') || url?.includes('freedictionaryapi.com')) {
+    if (url?.includes('/assets/dictionary/') || url?.includes('/assets/dictionary-plans/') || url?.includes('freedictionaryapi.com')) {
       window.dictionaryFetches.push({ url, start: performance.now() });
     }
     return original.apply(this, args);
@@ -112,6 +115,21 @@ function measure(word, inputMode) {
       input.dispatchEvent(new Event('input', { bubbles: true }));
       start = performance.now();
       input.form.requestSubmit();
+    } else if (inputMode === 'page') {
+      const walker = document.createTreeWalker(document.querySelector('.page-content'), NodeFilter.SHOW_TEXT);
+      let node;
+      let position = -1;
+      while ((node = walker.nextNode())) {
+        position = node.data.indexOf(word);
+        if (position >= 0 && node.parentElement.checkVisibility()) break;
+      }
+      if (!node) throw new Error('Page word not found: ' + word);
+      const range = document.createRange();
+      range.setStart(node, position);
+      range.setEnd(node, position + word.length);
+      start = performance.now();
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
     } else {
       let target = document.querySelector('#dictionary-benchmark-word');
       if (!target) {
@@ -155,7 +173,7 @@ async function sample(page, word, group, input = 'selection') {
   const oldRequests = new Set(networks.get(sessionId).keys());
   const row = await evaluate(sessionId, `(${measure})(${JSON.stringify(word)}, ${JSON.stringify(input)})`);
   row.network = [...networks.get(sessionId).entries()].filter(([key, value]) => !oldRequests.has(key) &&
-    /\/assets\/dictionary\/|\/build\/|freedictionaryapi\.com/.test(value.url)).map(([, value]) => value);
+    /\/assets\/dictionary\/|\/assets\/dictionary-plans\/|\/build\/|freedictionaryapi\.com/.test(value.url)).map(([, value]) => value);
   rows.push({ word, group, ...row });
   console.log(group, word, row.definition?.toFixed(0) ?? 'timeout', row.result?.source ?? row.result?.text?.slice(0, 55), row.fetches.length);
   await evaluate(sessionId, `getSelection().removeAllRanges(); document.querySelector('#dict-close')?.click(); true`);
@@ -192,6 +210,81 @@ try {
     if (method === 'Network.responseReceivedExtraInfo') request.networkStatus = params.statusCode;
     if (method === 'Network.loadingFinished') Object.assign(request, { end: params.timestamp, encodedDataLength: params.encodedDataLength });
   });
+  if (mode === 'predictive') {
+    const words = ['computer', 'vectorization', 'science', 'student', 'applications', 'models', 'practical', 'information technology', 'computer science', 'writing style', 'leisure time', 'Sen'];
+    for (const word of (slow ? cold.slice(0, 3) : cold.slice(0, 6))) {
+      const { browserContextId } = await cdp('Target.createBrowserContext', { disposeOnDetach: true });
+      try {
+        const page = await openPage(browserContextId);
+        await sample(page, word, 'session-cold');
+        const timing = await evaluate(page.sessionId, `({ navigation: performance.getEntriesByType('navigation')[0].toJSON(), page: performance.getEntriesByType('resource').filter(e => e.startTime < ${rows.at(-1).start}).map(e => e.toJSON()), paint: performance.getEntriesByType('paint').map(e => e.toJSON()) })`);
+        pageLoads.push({ word, ...timing });
+      } finally { await cdp('Target.disposeBrowserContext', { browserContextId }); }
+    }
+    const { browserContextId } = await cdp('Target.createBrowserContext', { disposeOnDetach: true });
+    const page = await openPage(browserContextId);
+    await cdp('Performance.enable', {}, page.sessionId);
+    const snapshot = async label => {
+      const timing = await evaluate(page.sessionId, `({ at: performance.now(), navigation: performance.getEntriesByType('navigation')[0].toJSON(),
+        resources: performance.getEntriesByType('resource').filter(e => /dictionary/.test(e.name)).map(e => e.toJSON()),
+        fetches: window.dictionaryFetches, heap: performance.memory?.usedJSHeapSize })`);
+      const metrics = await cdp('Performance.getMetrics', {}, page.sessionId);
+      predictiveSnapshots.push({ label, ...timing, metrics: metrics.metrics });
+    };
+    await snapshot('selectable');
+    await delay(1000);
+    await snapshot('first-second');
+    // If a pack request is active, time an unrelated lookup while it is still
+    // downloading. The short timeout also makes this usable on Phase 4.
+    for (let attempt = 0; attempt < 20; attempt++) {
+      if (await evaluate(page.sessionId, `window.dictionaryFetches.some(f => f.url.includes('/predictive/') && !performance.getEntriesByType('resource').some(r => r.name.endsWith(f.url) && r.startTime >= f.start - 10))`)) break;
+      await delay(100);
+    }
+    await sample(page, 'forest', 'during-background');
+    for (const [label, wait] of [['early', 1000], ['middle', 2000], ['late', 4000], ['settled', 5000]]) {
+      await delay(wait);
+      await snapshot(label);
+    }
+    await cdp('HeapProfiler.collectGarbage', {}, page.sessionId);
+    await snapshot('prepared-heap');
+    for (const word of (slow ? words.slice(0, 6) : words)) await sample(page, word, 'page-vocabulary', 'page');
+    for (const word of (slow ? ['river', 'salt', 'mouse'] : ['river', 'salt', 'mouse', 'forest', 'window', 'storm', 'snow', 'wind', 'quiet', 'credit card'])) {
+      await sample(page, word, 'arbitrary');
+      await sample(page, word, 'memory-repeat');
+    }
+    for (const word of ['xylophone', 'geese', 'ice cream']) await sample(page, word, 'manual', 'manual');
+    await snapshot('after-lookups');
+    const second = await openPage(browserContextId);
+    await sample(second, 'lexicon', 'warmup');
+    for (const word of ['river', 'salt', 'mouse']) await sample(second, word, 'http-repeat');
+    await cdp('Target.closeTarget', { targetId: second.targetId });
+    await cdp('Target.activateTarget', { targetId: page.targetId });
+    await cdp('Network.emulateNetworkConditions', { offline: true, ...settings }, page.sessionId);
+    await sample(page, 'river', 'offline-cached');
+    await cdp('Network.emulateNetworkConditions', { offline: false, ...settings }, page.sessionId);
+    await sample(page, 'telescope', 'restored');
+    await cdp('Target.disposeBrowserContext', { browserContextId });
+    await writeFile(out, JSON.stringify({ origin, mode, settings, browser: info.Browser, pageLoads, predictiveSnapshots, rows }, null, 2));
+  } else if (mode === 'navigation') {
+    const { browserContextId } = await cdp('Target.createBrowserContext', { disposeOnDetach: true });
+    const page = await openPage(browserContextId);
+    await sample(page, 'computer', 'navigation-warmup', 'page');
+    const transitions = [];
+    for (let turn = 0; turn < 3; turn++) {
+      for (const [pathname, selector] of [['/work/', '.work-tab'], ['/', '#main-page'], ['/about-me/', '.about-body']]) {
+        const before = await evaluate(page.sessionId, 'performance.timeOrigin');
+        const start = performance.now();
+        const clicked = await evaluate(page.sessionId, `(() => {const link=document.querySelector('a[href="${pathname}"]'); if (!link) return false; link.click(); return true;})()`);
+        if (!clicked) throw new Error(`No navigation link for ${pathname}`);
+        await waitFor(() => evaluate(page.sessionId, `location.pathname === ${JSON.stringify(pathname)} && !!document.querySelector(${JSON.stringify(selector)})`), 'route transition');
+        const after = await evaluate(page.sessionId, 'performance.timeOrigin');
+        transitions.push({ pathname, ms: performance.now() - start, sameDocument: before === after });
+      }
+      await sample(page, 'computer', 'return-to-page', 'page');
+    }
+    await cdp('Target.disposeBrowserContext', { browserContextId });
+    await writeFile(out, JSON.stringify({ origin, mode, settings, browser: info.Browser, transitions, rows }, null, 2));
+  } else {
   for (const word of cold) {
     const { browserContextId } = await cdp('Target.createBrowserContext', { disposeOnDetach: true });
     try {
@@ -220,6 +313,7 @@ try {
   }
   await cdp('Target.disposeBrowserContext', { browserContextId });
   await writeFile(out, JSON.stringify({ origin, mode, settings, browser: info.Browser, pageLoads, rows }, null, 2));
+  }
 } finally {
   socket?.close();
   if (child.exitCode === null) {

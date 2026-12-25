@@ -1,8 +1,8 @@
 import { component$, noSerialize, useSignal, useVisibleTask$, type NoSerialize, type Signal } from '@builder.io/qwik';
-import { createDictionaryController, type DictionaryController, type PanelState } from '../dictionary/controller';
+import { createDictionaryController, getSessionLocal, type DictionaryController, type PanelState } from '../dictionary/controller';
 import { watchSelection } from '../dictionary/selection';
 import { DICTIONARY_ASSETS } from '../dictionary/local';
-import { EXTERNAL_LICENSE } from '../dictionary/external';
+import { EXTERNAL_LICENSE } from '../dictionary/model';
 import { lexicalQuery } from '../dictionary/normalize';
 import type { Match, Sense } from '../dictionary/model';
 
@@ -53,7 +53,8 @@ export const DictionaryPanel = component$((props: { pageRoot: Signal<HTMLElement
   const controller = useSignal<NoSerialize<DictionaryController>>();
 
   useVisibleTask$(({ track, cleanup }) => {
-    track(() => props.path);
+    const path = track(() => props.path);
+    const root = track(() => props.pageRoot.value);
     const instance = createDictionaryController(value => {
       state.value = value;
       if (value.status === 'local-loading' && panel.value) panel.value.scrollTop = 0;
@@ -61,6 +62,25 @@ export const DictionaryPanel = component$((props: { pageRoot: Signal<HTMLElement
     controller.value = noSerialize(instance);
     state.value = { status: 'closed', query: '' };
     cleanup(watchSelection(() => props.pageRoot.value?.closest<HTMLElement>('.site-shell') ?? undefined, () => panel.value, instance));
+    if (!root) return;
+    let cancelled = false;
+    let stop: (() => void) | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const start = () => {
+      timer = setTimeout(() => {
+        void import('../dictionary/predictive').then(({ watchPrefetch }) => {
+          if (!cancelled && root.isConnected) stop = watchPrefetch(root, getSessionLocal(), path);
+        }).catch(() => { /* Lookup remains available if the optional chunk fails. */ });
+      }, 150);
+    };
+    if (document.readyState === 'complete') start();
+    else window.addEventListener('load', start, { once: true });
+    cleanup(() => {
+      cancelled = true;
+      clearTimeout(timer);
+      window.removeEventListener('load', start);
+      stop?.();
+    });
   }, { strategy: 'document-ready' });
 
   useVisibleTask$(({ track, cleanup }) => {

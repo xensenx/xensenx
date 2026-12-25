@@ -8,6 +8,7 @@ import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const dist = path.join(root, 'dist');
@@ -276,7 +277,107 @@ try {
   assert.match(policy.text, /session storage/);
   assert.match(policy.text, /manual dictionary searches/i);
   assert.match(policy.text, /your explicit consent is required/);
+  assert.match(policy.text, /visible public website content/);
   console.log('Privacy page dictionary, consent, storage and contact disclosures passed.');
+
+  await navigate('/about-me/');
+  const plan = JSON.parse(await readFile(path.join(dist, 'assets/dictionary-plans/about-me/index.json'), 'utf8'));
+  const prepared = plan.packs.find(pack => pack.keys.includes('computer'));
+  assert.ok(prepared);
+  await waitFor(() => evaluate(`performance.getEntriesByType('resource').some(entry => entry.name.includes('/predictive/${prepared.id}.json') && entry.responseEnd > 0)`), 'actual page vocabulary pack');
+  const beforePrepared = localRequests.length;
+  await selectPageWord('computer');
+  await waitPanel('WordNet');
+  assert.ok(!localRequests.slice(beforePrepared).some(url => /\/\d{4}\.json$/.test(url)), 'Prefetched page word needs no authoritative shard request');
+  console.log('Actual Qwik page preparation serves a visible word from parsed shared data.');
+
+  // A standalone, unpublished browser fixture runs the same scheduler against
+  // controlled latency and data. Qwik integration is exercised above.
+  await cdp('Page.navigate', { url: 'about:blank' });
+  await waitFor(() => evaluate('location.href === "about:blank" && document.readyState === "complete"'), 'synthetic fixture');
+  const fixture = await build({ stdin: { contents: `export * from './src/dictionary/predictive'; export * from './src/dictionary/local';
+    export * from './src/dictionary/normalize';`, resolveDir: root }, bundle: true, write: false, format: 'iife', globalName: 'Fixture', platform: 'browser' });
+  await evaluate(`${fixture.outputFiles[0].text}\ntrue`);
+  const stress = await evaluate(`(async () => {
+    const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+    const requests = [], failures = [];
+    let concurrent = 0, peak = 0, offline = false, fail = false;
+    const connection = Object.assign(new EventTarget(), { effectiveType: '4g', downlink: 8, rtt: 110, saveData: false });
+    Object.defineProperty(navigator, 'connection', { configurable: true, value: connection });
+    Object.defineProperty(navigator, 'onLine', { configurable: true, get: () => !offline });
+    const fetcher = async (url, options) => {
+      requests.push(String(url));
+      concurrent++; peak = Math.max(peak, concurrent);
+      try {
+        await new Promise((resolve, reject) => {
+          const abort = () => { clearTimeout(timer); reject(new DOMException('Aborted', 'AbortError')); };
+          const timer = setTimeout(() => { options.signal.removeEventListener('abort', abort); resolve(); }, 65);
+          options.signal.addEventListener('abort', abort, { once: true });
+          if (options.signal.aborted) abort();
+        });
+        if (offline || fail) throw Error('controlled network failure');
+        if (String(url).includes('dictionary-plans')) return new Response('', { status: 404 });
+        return new Response(JSON.stringify({ records: {}, related: {} }), { headers: { 'Content-Type': 'application/json' } });
+      } finally { concurrent--; }
+    };
+    window.fetch = fetcher;
+    const local = new Fixture.LocalDictionary(fetcher);
+    let root, stop;
+    const route = (name, html) => {
+      stop?.(); root?.remove(); root = document.createElement('main'); root.innerHTML = html; document.body.append(root);
+      stop = Fixture.watchPrefetch(root, local, '/' + name + '/');
+    };
+    route('private', '<p>science</p><form><textarea>hippopotamus</textarea><input type="hidden" value="quokka"></form><div contenteditable>aardvark</div><p hidden>platypus</p><p data-private>crocodile</p>');
+    await sleep(900);
+    const privateBuckets = ['hippopotamus','quokka','aardvark','platypus','crocodile'].map(word => '/' + String(Fixture.bucketFor(word)).padStart(4,'0') + '.json');
+    if (requests.some(url => privateBuckets.some(bucket => url.endsWith(bucket)))) failures.push('private vocabulary request');
+    const before = requests.length;
+    root.insertAdjacentHTML('beforeend', '<p>newlyintroducedpublicword</p>');
+    await sleep(500);
+    if (!requests.slice(before).some(url => url.endsWith('/' + String(Fixture.bucketFor('newlyintroducedpublicword')).padStart(4,'0') + '.json'))) failures.push('dynamic content not discovered');
+    const removed = requests.length;
+    const transient = document.createElement('p'); transient.textContent = 'transientremovedword'; root.append(transient); transient.remove();
+    await sleep(250);
+    if (requests.length !== removed) failures.push('removed node scheduled');
+    route('large', '<p>' + 'science computer ice cream '.repeat(25000) + '</p>');
+    await sleep(1500);
+    const afterLarge = requests.length;
+    for (let index = 0; index < 50; index++) { route('rapid-' + index, '<p>unique' + index + ' common words</p>'); await sleep(4); }
+    await sleep(900);
+    const rapid = requests.slice(afterLarge);
+    if (rapid.some(url => url.includes('/rapid-') && !url.includes('/rapid-49/'))) failures.push('obsolete route request');
+    for (let index = 0; index < 5; index++) { route('active-' + index, '<p>activeword' + index + '</p>'); await sleep(230); }
+    stop(); await sleep(150);
+    if (concurrent !== 0) failures.push('abandoned active route remained subscribed');
+    const previousVisibility = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+    const beforeHidden = requests.length;
+    route('hidden', '<p>habitat</p>'); await sleep(450);
+    if (requests.length !== beforeHidden) failures.push('hidden page work');
+    if (previousVisibility) Object.defineProperty(document, 'visibilityState', previousVisibility);
+    else delete document.visibilityState;
+    document.dispatchEvent(new Event('visibilitychange')); await sleep(450);
+    const beforeOffline = requests.length;
+    offline = true; window.dispatchEvent(new Event('offline'));
+    route('offline', '<p>electrochemical</p>'); await sleep(350);
+    if (requests.length !== beforeOffline) failures.push('offline background request');
+    offline = false; window.dispatchEvent(new Event('online')); await sleep(650);
+    if (!requests.slice(beforeOffline).some(url => url.includes('/offline/'))) failures.push('online recovery');
+    connection.saveData = true; connection.dispatchEvent(new Event('change'));
+    const beforeSaver = requests.length;
+    route('data-saver', '<p>photosynthesis</p>'); await sleep(450);
+    if (requests.length !== beforeSaver) failures.push('data saver ignored');
+    connection.saveData = false; connection.dispatchEvent(new Event('change')); await sleep(600);
+    fail = true; route('failed', '<p>symbiosis</p>'); await sleep(1000);
+    const afterFailure = requests.length; await sleep(700);
+    if (requests.length !== afterFailure) failures.push('automatic retry loop');
+    stop(); root.remove();
+    if (requests.some(url => url.includes('freedictionaryapi'))) failures.push('background external request');
+    if (peak > 2 || concurrent !== 0) failures.push('background concurrency');
+    return { failures, peak, requests: requests.length, rapid: rapid.length, large: afterLarge - removed, parsedShards: local.cache.size };
+  })()`);
+  assert.deepEqual(stress.failures, [], JSON.stringify(stress));
+  console.log('Synthetic browser scheduler stress passed', stress);
   assert.deepEqual(exceptions, [], 'Browser JavaScript exceptions');
   console.log('Built-site browser smoke test passed.');
 } finally {

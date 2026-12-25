@@ -66,7 +66,7 @@ export function watchSelection(root: () => HTMLElement | undefined, panel: () =>
     clearTimeout(timer);
     if (panelPointer || panelFocused() || panelSelected() || pointerDown) return;
     // Selection handles and keyboard shortcuts can emit several events for one change.
-    timer = setTimeout(commit, 24);
+    timer = setTimeout(commit, 12);
   };
   const selectionChanged = () => {
     if (controller.isClosed && !panelPointer && !panelFocused() && !panelSelected()) last = '';

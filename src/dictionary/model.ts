@@ -1,4 +1,5 @@
 export type Pronunciation = { value: string; variety?: string; type?: string; tags?: string[] };
+export const EXTERNAL_LICENSE = 'https://creativecommons.org/licenses/by-sa/4.0/';
 export type Example = string | { text: string; source: string };
 export type Antonym = { headword: string; senseId?: string };
 export type Sense = {

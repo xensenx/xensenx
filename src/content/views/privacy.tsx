@@ -19,6 +19,7 @@ export const PrivacyContent = component$(() => (
       <h3>Local Lookups</h3>
       <p>Dictionary lookups are primarily performed using lexical data hosted alongside the website. The processing of selected words and retrieval of definitions from this data take place within your browser.</p>
       <p>Your browser may request dictionary resources from the website's hosting infrastructure. Local lookups do not transmit your selected text to an external dictionary provider.</p>
+      <p>To make definitions available more quickly, the dictionary may identify words and expressions in visible public website content and request shared local dictionary resources in the background. This preparation excludes form fields, editable content, and manual search text. Background requests are made only to the website's hosting infrastructure.</p>
       <h3>External Lookups</h3>
       <p>When a definition is unavailable in the local dictionary, the website may request it from FreeDictionaryAPI.com, a third-party dictionary service.</p>
       <p>External lookups may occur automatically when you select a word or expression from publicly available website content.</p>

@@ -37,3 +37,40 @@ Measured on Chromium over the actual preview using the throttling settings above
 - Versioned immutable HTTP responses allow cache reuse across documents. The parsed cache stays bounded. The browser performs no persistent query or external-result storage and it downloads dictionary data on demand.
 - The panel opens without an entrance animation. The selection watcher runs at pointer release and briefly coalesces keyboard and touch selection events. Definitions render in the panel's own component.
 - Extracting and packing exact entries for words on the original About Me page produced about 127 KiB gzip and covered 9 of the 53 local exact words in the benchmark. A whole-site pack was about 460 KiB gzip and covered 19 of 53. These estimates exclude inflection targets and use text from the static output. The shards serve broader input with a smaller per-lookup transfer. They also avoid an idle download that could contend with the page or consume mobile data.
+
+## Phase 5 predictive preparation
+
+The Phase 4 comparison point is commit `9cb2d1adce0f35c2933a3190c5ca288b7c2a6e44`, preview `https://13760023.xensenx.pages.dev`. The format-2 authoritative shards and data version remain unchanged.
+
+The static build automatically extracts candidates from public page content, resolves indexed keys and productive morphology against the checked-in shards, and writes shared content-addressed packs into `dist/assets/dictionary/<version>/predictive/`. Each normalized key belongs to one pack. Related lexical entries retain their original identifiers and notices. Records proving the absence of a productive form or candidate base preserve the existing lookup precedence. The browser accepts these records only with the matching data version and validates their structure and relation targets. Missing, rejected and unavailable acceleration resources fall through to the authoritative lookup.
+
+Route plans describe which shared packs can help with a document's vocabulary. The browser requests a pack only when incremental discovery encounters an eligible public candidate. Two- and three-word phrases are considered alongside individual words, and Unicode normalization and morphology use the existing engine. Forms, inputs, editable regions, hidden elements, the dictionary panel and explicitly marked private regions are excluded. Dynamic content is discovered through a bounded mutation observer. The initial traversal is limited to 16,000 lexical candidates and 32,000 DOM nodes per route. Documents can exceed these limits and still use on-demand lookup anywhere.
+
+Packing by page membership avoids copying the same key into independent route bundles. The generator first groups identical memberships, then merges groups when the weighted cost of extra bytes is justified by a saved request. Smaller documents receive a higher overfetch penalty. Packs are limited to 64 KiB decoded, plans to 32 KiB and 32 pack references. Generation is deterministic, with a 2,048-pack ceiling and a check against the available portion of the Cloudflare Pages Free plan file allowance. Large or unrepresented vocabularies can use the existing shards. The build requires the project's existing Node toolchain and checked-in dictionary assets.
+
+The scheduler waits until the document load event and an idle scheduling opportunity. It uses up to two low-priority background requests on suitable connections and one on slower connections. It stops launching speculative requests while an explicit lookup is active, and pauses or aborts its own subscriptions when hidden, offline or restricted by data-saving preferences. A route can reserve up to 1 MiB of lexical data plus a 32 KiB plan, with a total limit of 28 requests and at most six fallback shard requests. A per-tab 4 MiB token bucket replenishes at 16 KiB per second. Three consecutive background failures suspend further work until a network-policy change or another route. Every route releases its scheduler, listeners and pending subscriptions on exit.
+
+The parsed cache contains up to 48 authoritative shards and 32 shared packs, with separate LRU eviction and a key-to-pack index cleaned on eviction. Up to eight small route plans are retained in browser memory. The combined maximum serialized payload for the two lexical caches is about 3.74 MiB, before parsed-object overhead. All static dictionary data uses the existing versioned immutable HTTP cache rule. Route plans revalidate between documents. Actual heap usage and cache reuse are measured separately. No query history or private input is persisted. A foreground lookup shares an in-flight resource, with an authoritative-shard race after a 200 ms stall on a predictive pack. External dictionary code is initialized only if an authorized lookup reaches the external fallback.
+
+The original page pack estimates were useful transfer baselines, but broad benchmark-word coverage does not describe page reading. The generator now reports distinct single-word candidates, locally resolved singles and phrases, complete resolution coverage, pack count, decoded size and gzip estimates for each automatically discovered document. Shared packs trade some overfetch for deduplication across routes. The scheduler deliberately bounds full-page coverage on large documents and constrained connections.
+
+Offline evaluation of the final static build used complete resolution candidates, including the extra keys needed for unindexed inflections. Gzip figures in the table exclude the small plan and use the same compression tool for each approach.
+
+| Page | Locally resolved queries | Required normalized keys | Existing shards | Shard gzip | Independent bundle gzip | Shared packs | Shared pack gzip |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Home | 79 | 82 | 81 | 426,036 B | 30,846 B | 5 | 52,098 B |
+| About Me | 380 | 429 | 409 | 2,193,515 B | 179,707 B | 24 | 267,437 B |
+
+All generated plans collectively reference 60 unique packs containing 2,039 distinct lookup keys. The unique pack bodies total 2,812,789 decoded bytes and 717,453 gzip bytes. Independent bundles for the equivalent planned keys total 1,210,510 gzip bytes across the 14 routes. Fetching every shared pack independently on every route would transfer 1,984,386 gzip bytes. Reuse depends on the parsed and HTTP caches surviving navigation. Shared key packing substantially reduces the request and transfer cost of preparing the authoritative shards, and independent bundles would be cheaper for a first isolated page visit. The selected approach limits identifier duplication and supports progressive shared caching. Some related entry payloads still appear in multiple packs (2,530 occurrences for 2,378 lexical identifiers).
+
+Run the targeted Phase 5 measurement and route navigation measurement against the verified preview. The optional slow network profile adds 300 ms latency, 1.5 Mbps download and 500 Kbps upload. These are CDP simulations on top of the real network connection.
+
+```powershell
+node scripts/benchmark-dictionary.mjs <preview-url> phase5.json predictive
+node scripts/benchmark-dictionary.mjs <preview-url> navigation.json navigation
+$env:DICTIONARY_NETWORK_PROFILE = 'slow'
+node scripts/benchmark-dictionary.mjs <preview-url> slow.json predictive
+Remove-Item Env:DICTIONARY_NETWORK_PROFILE
+```
+
+Validation commands include `npx tsc --noEmit`, `python scripts/build-dictionary-runtime.py --check`, `node scripts/test-dictionary.mjs`, `npm run build`, `node scripts/test-dictionary-predictive.mjs`, and `node scripts/test-dictionary-browser.mjs --live`. The predictive tests compare each generated key and relation with the authoritative partition, verify subscriber cancellation and eviction, and create temporary fixtures with hundreds of pages and a 100,000-word document. The browser smoke suite exercises the real panel and a separate synthetic scheduler fixture. The fixtures are never emitted as website pages.

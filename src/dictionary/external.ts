@@ -1,12 +1,12 @@
 import { externalQuery } from './normalize';
-import { object, text, strings, readJson, type Entry, type Example, type Match, type Sense, type Pronunciation } from './model';
+import { object, text, strings, readJson, EXTERNAL_LICENSE, type Entry, type Example, type Match, type Sense, type Pronunciation } from './model';
 
 const ENDPOINT = 'https://freedictionaryapi.com/api/v1/entries/en/';
 const TIMEOUT = 8000;
 const MAX_RESPONSE_BYTES = 1024 * 1024;
 const CACHE_LIMIT = 24;
 const CACHE_TTL = 10 * 60 * 1000;
-export const EXTERNAL_LICENSE = 'https://creativecommons.org/licenses/by-sa/4.0/';
+export { EXTERNAL_LICENSE } from './model';
 
 export type ExternalResult =
   | { kind: 'found'; matches: Match[]; sourceUrl: string }
