@@ -1,4 +1,5 @@
 import { component$ } from '@builder.io/qwik';
+import { BannerImage } from '../../../components/site-image';
 import { PageView } from '../../../components/site-shell';
 import { sitePageHead } from '../../../content/site-page-head';
 
@@ -7,7 +8,7 @@ export default component$(() => (
     <main class="article-page">
       <article class="article-content">
         <div class="vil-banner">
-          <img src="/assets/Blog_banners/VIL_V1.jpeg" alt="Visual Identity License v1" width="1280" height="1280" />
+          <BannerImage banner="license" layout="article" alt="Visual Identity License v1" />
         </div>
         <h1 class="article-title">Visual Identity License v1</h1>
         <div class="article-meta">Sen · License</div>

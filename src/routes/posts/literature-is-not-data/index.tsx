@@ -1,4 +1,5 @@
 import { component$ } from '@builder.io/qwik';
+import { BannerImage } from '../../../components/site-image';
 import { PageView } from '../../../components/site-shell';
 import { sitePageHead } from '../../../content/site-page-head';
 
@@ -7,7 +8,7 @@ export default component$(() => (
     <main class="article-page">
       <article class="article-content">
         <div class="vil-banner">
-          <img src="/assets/Blog_banners/Literature-is-not-data.jpg" alt="Literature is not just Data!" width="900" height="900" loading="eager" />
+          <BannerImage banner="literature" layout="article" alt="Literature is not just Data!" />
         </div>
         <div class="article-divider"></div>
         <div class="article-body">

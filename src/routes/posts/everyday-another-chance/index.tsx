@@ -1,4 +1,5 @@
 import { component$ } from '@builder.io/qwik';
+import { BannerImage } from '../../../components/site-image';
 import { PageView } from '../../../components/site-shell';
 import { sitePageHead } from '../../../content/site-page-head';
 
@@ -7,7 +8,7 @@ export default component$(() => (
     <main class="article-page">
       <article class="article-content">
         <div class="vil-banner">
-          <img src="/assets/Blog_banners/Everyday_another_chance.jpeg" alt="Everyday Another Chance" width="1250" height="1250" />
+          <BannerImage banner="everyday" layout="article" alt="Everyday Another Chance" />
         </div>
         <h1 class="article-title">Everyday Another Chance</h1>
         <div class="article-meta">Sen · Essay</div>

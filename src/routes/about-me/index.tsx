@@ -1,4 +1,5 @@
 import { component$ } from '@builder.io/qwik';
+import { AboutImage } from '../../components/site-image';
 import { PageView } from '../../components/site-shell';
 import { sitePageHead } from '../../content/site-page-head';
 
@@ -7,7 +8,7 @@ export default component$(() => (
     <main class="article-page about-page">
       <article class="article-content about-content">
         <div class="article-title-row">
-          <img src="/assets/icons/aboutme-icon.png" alt="" class="about-page-icon" />
+          <AboutImage alt="" icon />
           <h1 class="article-title">About Me</h1>
         </div>
         <div class="article-meta">Sen</div>

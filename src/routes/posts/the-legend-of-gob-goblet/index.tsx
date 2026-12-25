@@ -1,4 +1,5 @@
 import { component$ } from '@builder.io/qwik';
+import { BannerImage } from '../../../components/site-image';
 import { PageView } from '../../../components/site-shell';
 import { sitePageHead } from '../../../content/site-page-head';
 
@@ -7,7 +8,7 @@ export default component$(() => (
     <main class="article-page">
       <article class="article-content">
         <div class="vil-banner">
-          <img src="/assets/Blog_banners/gob-icon.jpeg" alt="The Legend of Gob Goblet" width="1280" height="1280" fetchPriority="high" />
+          <BannerImage banner="gob" layout="article" alt="The Legend of Gob Goblet" />
         </div>
         <h1 class="article-title">The Legend of Gob Goblet</h1>
         <p class="article-meta">Essay — <time dateTime="2026-10-06">06 OCT 2026</time></p>
