@@ -1,0 +1,7 @@
+# Dictionary preparation and generated assets use byte-level checksums.
+/dictionary/** -text
+/public/assets/dictionary/** -text
+/english-wordnet-2026-plus-json.zip -text
+/src/dictionary/generated.ts -text
+/scripts/preprocess-wordnet.py text eol=lf
+/scripts/build-dictionary-runtime.py text eol=lf

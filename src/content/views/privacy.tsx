@@ -4,7 +4,7 @@ export const PrivacyContent = component$(() => (
   <>
     <main class="privacy-page">
       <h1>Privacy Policy</h1>
-      <p class="privacy-updated">Last updated: October 14, 2026</p>
+      <p class="privacy-updated">Last updated: December 25, 2026</p>
       <p>Your privacy matters. xensenx.dev is designed to be a personal space for writing, projects, and ideas without unnecessary tracking or data collection.</p>
       <h2>1. Website Visits</h2>
       <p>This website does not use analytics to track visitors, advertising trackers, or behavioural profiling tools.</p>
@@ -32,6 +32,7 @@ export const PrivacyContent = component$(() => (
       <p>I retain submitted information only for as long as reasonably necessary to manage the inquiry and any relevant follow-up, subject to applicable obligations.</p>
       <h2>5. Third-Party Services</h2>
       <p>The contact form relies on Web3Forms to process submissions. Email notifications also pass through the configured email-delivery and routing infrastructure.</p>
+      <p>Dictionary lookups use local WordNet data first. If there is no local definition, the selected word or short expression from public website content may be sent to <a href="https://freedictionaryapi.com/" target="_blank" rel="noopener noreferrer">FreeDictionaryAPI.com</a>, a third-party dictionary service, which receives the query and ordinary connection information such as your IP address. Lookups of text you enter in editable fields require your explicit approval before an external request. Contact identity fields and non-lexical selections are excluded from external dictionary requests. Surrounding text and contact form contents are not sent. The site does not persist or log dictionary selections.</p>
       <p>These services process information as necessary to provide their respective functions and may handle data under their own privacy policies and retention practices.</p>
       <p>For further information, consult the privacy policies of the relevant service providers.</p>
       <h2>6. Your Privacy Requests</h2>

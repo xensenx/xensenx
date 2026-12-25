@@ -1,0 +1,102 @@
+import { LocalDictionary } from './local';
+import { ExternalDictionary } from './external';
+import { externalQuery } from './normalize';
+import type { Match } from './model';
+
+export type SelectionQuery = { text: string; editable: boolean; externalAllowed: boolean };
+export type PanelState = {
+  status: 'closed' | 'local-loading' | 'local' | 'consent' | 'external-loading' | 'external' | 'empty' | 'local-error' | 'external-error' | 'rate-limit';
+  query: string;
+  matches?: Match[];
+  incomplete?: boolean;
+  externalQuery?: string;
+  sourceUrl?: string;
+  retryAt?: number;
+};
+
+let sessionLocal: LocalDictionary | undefined;
+let sessionExternal: ExternalDictionary | undefined;
+
+// Called by the browser-only Qwik task. Route changes reuse the bounded caches,
+// but each controller owns its own consent, selection and cancellation state.
+export function createDictionaryController(update: (state: PanelState) => void): DictionaryController {
+  sessionLocal ??= new LocalDictionary();
+  sessionExternal ??= new ExternalDictionary();
+  return new DictionaryController(update, sessionLocal, sessionExternal);
+}
+
+export class DictionaryController {
+  private generation = 0;
+  private abort?: AbortController;
+  private selection?: SelectionQuery;
+  private state: PanelState = { status: 'closed', query: '' };
+
+  constructor(private update: (state: PanelState) => void,
+    private local = new LocalDictionary(), private external = new ExternalDictionary()) {}
+
+  private publish(state: PanelState) {
+    this.state = state;
+    this.update(state);
+  }
+
+  private next() {
+    this.abort?.abort();
+    this.abort = undefined;
+    return ++this.generation;
+  }
+
+  close() {
+    this.next();
+    this.selection = undefined;
+    this.publish({ status: 'closed', query: '' });
+  }
+
+  async select(selection: SelectionQuery) {
+    const generation = this.next();
+    this.selection = selection;
+    const query = selection.text;
+    this.abort = new AbortController();
+    this.publish({ status: 'local-loading', query });
+    try {
+      const result = await this.local.lookup(query, this.abort.signal);
+      if (generation !== this.generation) return;
+      if (result.matches.length) {
+        this.publish({ status: 'local', query, matches: result.matches, incomplete: result.incomplete });
+        return;
+      }
+      if (result.incomplete) { this.publish({ status: 'local-error', query }); return; }
+      const external = selection.externalAllowed ? externalQuery(query) : undefined;
+      if (!external) { this.publish({ status: 'empty', query }); return; }
+      if (selection.editable) { this.publish({ status: 'consent', query, externalQuery: external }); return; }
+      await this.searchExternal(generation, query, external);
+    } catch {
+      if (generation === this.generation) this.publish({ status: 'local-error', query });
+    }
+  }
+
+  async consent() {
+    if (this.state.status !== 'consent' || !this.selection?.editable || !this.selection.externalAllowed || !this.state.externalQuery) return;
+    await this.searchExternal(this.generation, this.state.query, this.state.externalQuery);
+  }
+
+  async retry() {
+    if (!this.selection) return;
+    // Revalidate locally. Editable queries always require fresh consent after a failure.
+    await this.select(this.selection);
+  }
+
+  private async searchExternal(generation: number, query: string, selected: string) {
+    if (generation !== this.generation) return;
+    this.abort = new AbortController();
+    this.publish({ status: 'external-loading', query, externalQuery: selected });
+    try {
+      const result = await this.external.lookup(selected, this.abort.signal);
+      if (generation !== this.generation) return;
+      if (result.kind === 'found') this.publish({ status: 'external', query, matches: result.matches, sourceUrl: result.sourceUrl });
+      else if (result.kind === 'rate-limit') this.publish({ status: 'rate-limit', query, retryAt: result.retryAt });
+      else this.publish({ status: 'empty', query, externalQuery: selected });
+    } catch {
+      if (generation === this.generation) this.publish({ status: 'external-error', query });
+    }
+  }
+}

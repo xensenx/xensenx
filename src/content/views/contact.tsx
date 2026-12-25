@@ -21,7 +21,7 @@ export const ContactContent = component$(() => {
         Let’s talk <span class="contact-about-arrow" aria-hidden="true">→</span></button>
         </div>
         <div class="contact-compose">
-        <form class="mail-composer" id="contact-form" noValidate={true}>
+        <form class="mail-composer" id="contact-form" noValidate={true} preventdefault:submit>
           <div class="mc-header-bar">
             <span class="mc-header-title">compose.</span>
           </div>
