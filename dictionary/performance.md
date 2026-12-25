@@ -48,7 +48,7 @@ Route plans describe which shared packs can help with a document's vocabulary. T
 
 Packing by page membership avoids copying the same key into independent route bundles. The generator first groups identical memberships, then merges groups when the weighted cost of extra bytes is justified by a saved request. Smaller documents receive a higher overfetch penalty. Packs are limited to 64 KiB decoded, plans to 32 KiB and 32 pack references. Generation is deterministic, with a 2,048-pack ceiling and a check against the available portion of the Cloudflare Pages Free plan file allowance. Large or unrepresented vocabularies can use the existing shards. The build requires the project's existing Node toolchain and checked-in dictionary assets.
 
-The scheduler waits until the document load event and an idle scheduling opportunity. It uses up to two low-priority background requests on suitable connections and one on slower connections. It stops launching speculative requests while an explicit lookup is active, and pauses or aborts its own subscriptions when hidden, offline or restricted by data-saving preferences. A route can reserve up to 1 MiB of lexical data plus a 32 KiB plan, with a total limit of 28 requests and at most six fallback shard requests. A per-tab 4 MiB token bucket replenishes at 16 KiB per second. Three consecutive background failures suspend further work until a network-policy change or another route. Every route releases its scheduler, listeners and pending subscriptions on exit.
+The scheduler waits until the document load event and an idle scheduling opportunity. It uses up to two low-priority background requests on suitable connections and one on slower connections. It stops launching speculative requests while an explicit lookup is active, and pauses or aborts its own subscriptions when hidden, offline or restricted by data-saving preferences. Same-origin navigation intent releases speculative subscriptions before the router retrieves the next document. A route can reserve up to 1 MiB of lexical data plus a 32 KiB plan, with a total limit of 28 requests and at most six fallback shard requests. A per-tab 4 MiB token bucket replenishes at 16 KiB per second. Three consecutive background failures suspend further work until a network-policy change or another route. Every route releases its scheduler, listeners and pending subscriptions on exit.
 
 The parsed cache contains up to 48 authoritative shards and 32 shared packs, with separate LRU eviction and a key-to-pack index cleaned on eviction. Up to eight small route plans are retained in browser memory. The combined maximum serialized payload for the two lexical caches is about 3.74 MiB, before parsed-object overhead. All static dictionary data uses the existing versioned immutable HTTP cache rule. Route plans revalidate between documents. Actual heap usage and cache reuse are measured separately. No query history or private input is persisted. A foreground lookup shares an in-flight resource, with an authoritative-shard race after a 200 ms stall on a predictive pack. External dictionary code is initialized only if an authorized lookup reaches the external fallback.
 
@@ -68,6 +68,10 @@ Run the targeted Phase 5 measurement and route navigation measurement against th
 ```powershell
 node scripts/benchmark-dictionary.mjs <preview-url> phase5.json predictive
 node scripts/benchmark-dictionary.mjs <preview-url> navigation.json navigation
+node scripts/benchmark-dictionary.mjs <preview-url> active.json active
+$env:DICTIONARY_DISABLE_PREFETCH = '1'
+node scripts/benchmark-dictionary.mjs <preview-url> navigation-control.json navigation
+Remove-Item Env:DICTIONARY_DISABLE_PREFETCH
 $env:DICTIONARY_NETWORK_PROFILE = 'slow'
 node scripts/benchmark-dictionary.mjs <preview-url> slow.json predictive
 Remove-Item Env:DICTIONARY_NETWORK_PROFILE

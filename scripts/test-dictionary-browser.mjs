@@ -293,8 +293,8 @@ try {
 
   // A standalone, unpublished browser fixture runs the same scheduler against
   // controlled latency and data. Qwik integration is exercised above.
-  await cdp('Page.navigate', { url: 'about:blank' });
-  await waitFor(() => evaluate('location.href === "about:blank" && document.readyState === "complete"'), 'synthetic fixture');
+  await cdp('Page.navigate', { url: site + '/_dictionary-fixture' });
+  await waitFor(() => evaluate('location.pathname === "/_dictionary-fixture" && document.readyState === "complete"'), 'synthetic fixture');
   const fixture = await build({ stdin: { contents: `export * from './src/dictionary/predictive'; export * from './src/dictionary/local';
     export * from './src/dictionary/normalize';`, resolveDir: root }, bundle: true, write: false, format: 'iife', globalName: 'Fixture', platform: 'browser' });
   await evaluate(`${fixture.outputFiles[0].text}\ntrue`);
@@ -349,6 +349,14 @@ try {
     for (let index = 0; index < 5; index++) { route('active-' + index, '<p>activeword' + index + '</p>'); await sleep(230); }
     stop(); await sleep(150);
     if (concurrent !== 0) failures.push('abandoned active route remained subscribed');
+    route('navigation-intent', '<p>photosynthesis</p><a href="/next-document/">next</a>');
+    for (let index = 0; index < 100 && !concurrent; index++) await sleep(10);
+    if (!concurrent) failures.push('navigation intent fixture did not start a request');
+    const link = root.querySelector('a'); link.addEventListener('click', event => event.preventDefault());
+    const beforeIntent = requests.length;
+    link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
+    await sleep(300);
+    if (requests.length !== beforeIntent || concurrent !== 0) failures.push('navigation intent did not release background work');
     const previousVisibility = Object.getOwnPropertyDescriptor(document, 'visibilityState');
     Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
     const beforeHidden = requests.length;

@@ -6,8 +6,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 const [origin, out, mode = 'selection'] = process.argv.slice(2);
-if (!origin || !out || !['selection', 'manual', 'predictive', 'navigation'].includes(mode)) {
-  throw new Error('Usage: node scripts/benchmark-dictionary.mjs ORIGIN OUTPUT.json [selection|manual|predictive|navigation]');
+if (!origin || !out || !['selection', 'manual', 'predictive', 'navigation', 'active'].includes(mode)) {
+  throw new Error('Usage: node scripts/benchmark-dictionary.mjs ORIGIN OUTPUT.json [selection|manual|predictive|navigation|active]');
 }
 const profile = await mkdtemp(path.join(tmpdir(), 'xensenx-dictionary-benchmark-'));
 const browser = process.env.DICTIONARY_BROWSER_PATH || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
@@ -15,6 +15,7 @@ const child = spawn(browser, ['--headless=new', '--disable-gpu', '--no-first-run
   '--window-size=1100,900', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'],
 { windowsHide: true, stdio: 'ignore' });
 const slow = process.env.DICTIONARY_NETWORK_PROFILE === 'slow';
+const prefetchDisabled = process.env.DICTIONARY_DISABLE_PREFETCH === '1';
 const settings = slow ? { latency: 300, downloadThroughput: 1_500_000 / 8, uploadThroughput: 500_000 / 8, connectionType: 'cellular3g' } :
   { latency: 110, downloadThroughput: 8_000_000 / 8, uploadThroughput: 2_000_000 / 8, connectionType: 'cellular4g' };
 const exact = ['computer', 'vectorization', 'language', 'signal', 'music', 'river', 'book', 'forest', 'mouse',
@@ -66,7 +67,9 @@ function installTiming() {
   window.fetch = function (...args) {
     const url = typeof args[0] === 'string' ? args[0] : args[0]?.url;
     if (url?.includes('/assets/dictionary/') || url?.includes('/assets/dictionary-plans/') || url?.includes('freedictionaryapi.com')) {
-      window.dictionaryFetches.push({ url, start: performance.now() });
+      const entry = { url, start: performance.now() };
+      window.dictionaryFetches.push(entry);
+      args[1]?.signal?.addEventListener('abort', () => { entry.aborted = performance.now(); }, { once: true });
     }
     return original.apply(this, args);
   };
@@ -155,7 +158,8 @@ async function openPage(context) {
   await cdp('Page.enable', {}, sessionId);
   await cdp('Network.enable', {}, sessionId);
   await cdp('Network.emulateNetworkConditions', { offline: false, ...settings }, sessionId);
-  await cdp('Page.addScriptToEvaluateOnNewDocument', { source: `(${installTiming})()` }, sessionId);
+  const policyOverride = prefetchDisabled ? `;if(navigator.connection)Object.defineProperty(navigator.connection,'saveData',{value:true,configurable:true})` : '';
+  await cdp('Page.addScriptToEvaluateOnNewDocument', { source: `(${installTiming})()${policyOverride}` }, sessionId);
   await cdp('Page.navigate', { url: new URL('/about-me/', origin).href }, sessionId);
   await waitFor(() => evaluate(sessionId, '!!document.querySelector(".dict-panel") && document.readyState !== "loading"'), 'dictionary markup');
   return { targetId, sessionId };
@@ -209,8 +213,24 @@ try {
     }
     if (method === 'Network.responseReceivedExtraInfo') request.networkStatus = params.statusCode;
     if (method === 'Network.loadingFinished') Object.assign(request, { end: params.timestamp, encodedDataLength: params.encodedDataLength });
+    if (method === 'Network.loadingFailed') Object.assign(request, { end: params.timestamp, canceled: params.canceled, error: params.errorText });
   });
-  if (mode === 'predictive') {
+  if (mode === 'active') {
+    const overlaps = [];
+    for (const word of ['river', 'salt', 'mouse', 'window', 'storm', 'snow', 'wind', 'quiet', 'credit card']) {
+      const { browserContextId } = await cdp('Target.createBrowserContext', { disposeOnDetach: true });
+      try {
+        const page = await openPage(browserContextId);
+        await waitFor(() => evaluate(page.sessionId, `window.dictionaryFetches.some(f => f.url.includes('/predictive/') && !f.aborted && !performance.getEntriesByType('resource').some(r => r.name.endsWith(f.url) && r.startTime >= f.start - 10))`), 'in-flight predictive resource');
+        await sample(page, word, 'active-prefetch');
+        const row = rows.at(-1);
+        overlaps.push(await evaluate(page.sessionId, `({ word: ${JSON.stringify(word)}, start: ${row.start},
+          active: window.dictionaryFetches.filter(f => f.url.includes('/predictive/') && f.start <= ${row.start} && (!f.aborted || f.aborted >= ${row.start}) && !performance.getEntriesByType('resource').some(r => r.name.endsWith(f.url) && r.responseEnd < ${row.start})),
+          resources: performance.getEntriesByType('resource').filter(r => r.name.includes('/predictive/')).map(r => r.toJSON()) })`));
+      } finally { await cdp('Target.disposeBrowserContext', { browserContextId }); }
+    }
+    await writeFile(out, JSON.stringify({ origin, mode, settings, browser: info.Browser, rows, overlaps }, null, 2));
+  } else if (mode === 'predictive') {
     const words = ['computer', 'vectorization', 'science', 'student', 'applications', 'models', 'practical', 'information technology', 'computer science', 'writing style', 'leisure time', 'Sen'];
     for (const word of (slow ? cold.slice(0, 3) : cold.slice(0, 6))) {
       const { browserContextId } = await cdp('Target.createBrowserContext', { disposeOnDetach: true });
@@ -237,7 +257,7 @@ try {
     // If a pack request is active, time an unrelated lookup while it is still
     // downloading. The short timeout also makes this usable on Phase 4.
     for (let attempt = 0; attempt < 20; attempt++) {
-      if (await evaluate(page.sessionId, `window.dictionaryFetches.some(f => f.url.includes('/predictive/') && !performance.getEntriesByType('resource').some(r => r.name.endsWith(f.url) && r.startTime >= f.start - 10))`)) break;
+      if (await evaluate(page.sessionId, `window.dictionaryFetches.some(f => f.url.includes('/predictive/') && !f.aborted && !performance.getEntriesByType('resource').some(r => r.name.endsWith(f.url) && r.startTime >= f.start - 10))`)) break;
       await delay(100);
     }
     await sample(page, 'forest', 'during-background');
@@ -272,18 +292,23 @@ try {
     const transitions = [];
     for (let turn = 0; turn < 3; turn++) {
       for (const [pathname, selector] of [['/work/', '.work-tab'], ['/', '#main-page'], ['/about-me/', '.about-body']]) {
-        const before = await evaluate(page.sessionId, 'performance.timeOrigin');
+        await delay(450);
+        const before = await evaluate(page.sessionId, `({ origin: performance.timeOrigin, at: performance.now(), pending: window.dictionaryFetches.filter(f=>f.url.includes('/predictive/')&&!f.aborted&&!performance.getEntriesByType('resource').some(r=>r.name.endsWith(f.url)&&r.startTime>=f.start-10)).length })`);
+        const inFlight = [...networks.get(page.sessionId).values()].filter(request => request.url.includes('/predictive/') && !request.end);
         const start = performance.now();
-        const clicked = await evaluate(page.sessionId, `(() => {const link=document.querySelector('a[href="${pathname}"]'); if (!link) return false; link.click(); return true;})()`);
-        if (!clicked) throw new Error(`No navigation link for ${pathname}`);
+        const point = await evaluate(page.sessionId, `(() => {const link=[...document.querySelectorAll('a[href="${pathname}"]')].find(a=>a.checkVisibility());
+          if(!link)return null; link.scrollIntoView({block:'center',behavior:'instant'});const r=link.getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2};})()`);
+        if (!point) throw new Error(`No visible navigation link for ${pathname}`);
+        await cdp('Input.dispatchMouseEvent', { type: 'mousePressed', ...point, button: 'left', clickCount: 1 }, page.sessionId);
+        await cdp('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button: 'left', clickCount: 1 }, page.sessionId);
         await waitFor(() => evaluate(page.sessionId, `location.pathname === ${JSON.stringify(pathname)} && !!document.querySelector(${JSON.stringify(selector)})`), 'route transition');
-        const after = await evaluate(page.sessionId, 'performance.timeOrigin');
-        transitions.push({ pathname, ms: performance.now() - start, sameDocument: before === after });
+        const after = await evaluate(page.sessionId, `({ origin: performance.timeOrigin, routeResources: performance.getEntriesByType('resource').filter(r=>r.startTime>=${before.at}&&r.name.includes('q-data.json')).map(r=>r.toJSON()) })`);
+        transitions.push({ pathname, ms: performance.now() - start, sameDocument: before.origin === after.origin, pendingPredictiveRequests: before.pending, canceledPredictiveRequests: inFlight.filter(request => request.canceled).length, routeResources: after.routeResources });
       }
       await sample(page, 'computer', 'return-to-page', 'page');
     }
     await cdp('Target.disposeBrowserContext', { browserContextId });
-    await writeFile(out, JSON.stringify({ origin, mode, settings, browser: info.Browser, transitions, rows }, null, 2));
+    await writeFile(out, JSON.stringify({ origin, mode, settings, browser: info.Browser, prefetchDisabled, transitions, rows }, null, 2));
   } else {
   for (const word of cold) {
     const { browserContextId } = await cdp('Target.createBrowserContext', { disposeOnDetach: true });

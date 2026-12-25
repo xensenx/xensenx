@@ -94,6 +94,7 @@ export function watchPrefetch(root: HTMLElement, local: LocalDictionary, pathnam
   let source: Text | undefined;
   const active = new Set<AbortController>();
   let stopped = false;
+  let navigating = false;
   let planStarted = false;
   let planLoading = false;
   let budgetExhausted = false;
@@ -106,7 +107,7 @@ export function watchPrefetch(root: HTMLElement, local: LocalDictionary, pathnam
   const limited = () => connection?.saveData || ['slow-2g', '2g'].includes(connection?.effectiveType || '') ||
     (connection?.downlink !== undefined && connection.downlink < 0.7) || (connection?.rtt !== undefined && connection.rtt > 800) ||
     (navigatorInfo.deviceMemory !== undefined && navigatorInfo.deviceMemory < 2);
-  const available = () => loaded && !stopped && root.isConnected && document.visibilityState === 'visible' && navigator.onLine && !limited();
+  const available = () => loaded && !stopped && !navigating && root.isConnected && document.visibilityState === 'visible' && navigator.onLine && !limited();
   const routeLimit = () => connection?.effectiveType === '3g' ? ROUTE_BYTES / 3 : ROUTE_BYTES;
   const concurrency = () => connection?.effectiveType === '3g' || (connection?.downlink !== undefined && connection.downlink < 2) ? 1 : 2;
   const taskId = (work: Work) => 'pack' in work ? work.pack.id : `shard:${work.bucket}`;
@@ -272,7 +273,25 @@ export function watchPrefetch(root: HTMLElement, local: LocalDictionary, pathnam
       schedule();
     }
   };
-  const onInteraction = () => { pauseUntil = performance.now() + 350; };
+  const onInteraction = () => {
+    pauseUntil = performance.now() + 350;
+    // A cancelled navigation can leave the current document in place. A new
+    // interaction permits preparation to resume on that document.
+    if (navigating) { navigating = false; schedule(350); }
+  };
+  const onNavigate = (event: MouseEvent) => {
+    const anchor = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>('a[href]') : null;
+    if (!anchor || event.button !== 0 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey ||
+      anchor.hasAttribute('download') || (anchor.target && anchor.target !== '_self')) return;
+    const destination = new URL(anchor.href, location.href);
+    if (destination.origin !== location.origin || (destination.pathname === location.pathname && destination.search === location.search)) return;
+    // Capture the navigation intent before the router begins fetching its data.
+    // Only speculative subscriptions are released; foreground consumers retain
+    // an in-flight resource through the dictionary's subscriber-aware pool.
+    navigating = true;
+    cancelScheduled();
+    for (const controller of active) controller.abort();
+  };
   window.addEventListener('load', onLoad, { once: true });
   window.addEventListener('online', onPolicy);
   window.addEventListener('offline', onPolicy);
@@ -280,6 +299,7 @@ export function watchPrefetch(root: HTMLElement, local: LocalDictionary, pathnam
   connection?.addEventListener('change', onPolicy);
   document.addEventListener('pointerdown', onInteraction, true);
   document.addEventListener('keydown', onInteraction, true);
+  document.addEventListener('click', onNavigate, true);
   schedule();
   return () => {
     stopped = true;
@@ -293,5 +313,6 @@ export function watchPrefetch(root: HTMLElement, local: LocalDictionary, pathnam
     connection?.removeEventListener('change', onPolicy);
     document.removeEventListener('pointerdown', onInteraction, true);
     document.removeEventListener('keydown', onInteraction, true);
+    document.removeEventListener('click', onNavigate, true);
   };
 }
