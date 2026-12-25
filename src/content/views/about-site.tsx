@@ -12,7 +12,7 @@ export const AboutSiteContent = component$(() => (
         <div class="article-body about-body">
           <p><strong>xensenx.dev</strong> was first published on 26 August 2026 as a personal portfolio by Sen, an independent online developer who goes by the username <strong>xensenx</strong> on GitHub.</p>
           <p>It is an independently built personal website that brings together writing, software projects, technical research, and evolving ideas within a cohesive digital environment. It functions simultaneously as a personal archive, a record of ongoing work, and an experimental space for building small tools and interactive experiences.</p>
-          <p>The source code for this website is publicly available and licensed under the <strong>PolyForm Internal Use License</strong>. Please read the license terms before using the source code.</p>
+          <p>This website is source-available under the <strong>PolyForm Internal Use License</strong>. Please read the license terms before using the source code. Dictionary data is distributed under its respective third-party licenses.</p>
           <p>For site navigation, refer to the <a href="/sitemap/" class="highlight-link">Sitemap</a>.</p>
         </div>
       </article>

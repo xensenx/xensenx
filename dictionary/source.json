@@ -1,0 +1,21 @@
+{
+  "dataset": "Open English WordNet 2026+",
+  "release": "2026-edition",
+  "releaseUrl": "https://github.com/globalwordnet/english-wordnet/releases/tag/2026-edition",
+  "sourceUrl": "https://en-word.net/static/english-wordnet-2026-plus-json.zip",
+  "assetUrl": "https://github.com/globalwordnet/english-wordnet/releases/download/2026-edition/english-wordnet-2026-plus-json.zip",
+  "archive": "english-wordnet-2026-plus-json.zip",
+  "sha256": "28c4e69e6efa1754a4cf38e48520548cdd70a67371dbe82d83f9df0a9b5feae5",
+  "expectedCounts": {
+    "jsonFiles": 81,
+    "headwords": 153943,
+    "lexicalEntries": 161925,
+    "senses": 212710,
+    "synsets": 120579
+  },
+  "licenses": {
+    "LICENSE.md": "https://raw.githubusercontent.com/globalwordnet/english-wordnet/2026-edition/LICENSE.md",
+    "WNDB_License.txt": "https://raw.githubusercontent.com/globalwordnet/english-wordnet/2026-edition/WNDB_License.txt",
+    "CC-BY-4.0.txt": "https://creativecommons.org/licenses/by/4.0/legalcode.txt"
+  }
+}

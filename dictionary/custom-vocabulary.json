@@ -1,0 +1,157 @@
+{
+  "schemaVersion": 1,
+  "entries": [
+    {
+      "id": "custom:ocr",
+      "headword": "OCR",
+      "partOfSpeech": "n",
+      "aliases": ["optical character recognition"],
+      "senses": [
+        {
+          "id": "custom:ocr:technology",
+          "definitions": ["Optical character recognition, the automated identification of characters in images or scanned documents so that their text can be represented digitally."],
+          "sources": ["https://www.ibm.com/think/topics/optical-character-recognition", "src/content/views/about-me.tsx"]
+        }
+      ]
+    },
+    {
+      "id": "custom:vectorization",
+      "headword": "vectorization",
+      "partOfSpeech": "n",
+      "aliases": ["vectorisation"],
+      "senses": [
+        {
+          "id": "custom:vectorization:graphics",
+          "definitions": ["In computer graphics, the conversion of pixel-based imagery into a representation made of mathematical paths, shapes and other vector elements."],
+          "sources": ["src/content/views/research-vectorquo.tsx", "https://helpx.adobe.com/illustrator/desktop/manage-objects/traces-mockups-symbols/trace-images-to-convert-raster-into-vector-artwork.html"]
+        }
+      ]
+    },
+    {
+      "id": "custom:cybersecurity",
+      "headword": "cybersecurity",
+      "partOfSpeech": "n",
+      "aliases": ["cyber security"],
+      "senses": [
+        {
+          "id": "custom:cybersecurity:practice",
+          "definitions": ["The practice of protecting digital systems, networks and information against unauthorized access, damage, disruption and other digital threats."],
+          "sources": ["https://csrc.nist.gov/glossary/term/cybersecurity"]
+        }
+      ]
+    },
+    {
+      "id": "custom:self-taught",
+      "headword": "self-taught",
+      "partOfSpeech": "a",
+      "senses": [
+        {
+          "id": "custom:self-taught:person",
+          "definitions": ["Describing someone who developed a particular skill or body of knowledge through independent learning instead of formal teaching."],
+          "synonyms": ["self-educated"],
+          "sources": ["https://dictionary.cambridge.org/dictionary/english/self-taught", "src/content/views/home.tsx"]
+        },
+        {
+          "id": "custom:self-taught:skill",
+          "definitions": ["Acquired through one's own study or practice."],
+          "sources": ["https://dictionary.cambridge.org/dictionary/english/self-taught"]
+        }
+      ]
+    },
+    {
+      "id": "custom:xensenx",
+      "headword": "xensenx",
+      "partOfSpeech": "n",
+      "properNoun": true,
+      "pronunciations": [{"value": "ˈsɛnˌsɛn"}],
+      "senses": [
+        {
+          "id": "custom:xensenx:brand",
+          "definitions": ["The online username and personal brand of Sen, used across online profiles and the portfolio."],
+          "examples": [{"text": "xensenx is just my personal brand name.", "source": "src/content/views/about-me.tsx"}],
+          "sources": ["src/content/views/about-me.tsx", "src/content/views/about-site.tsx"]
+        }
+      ]
+    },
+    {
+      "id": "custom:sen",
+      "headword": "Sen",
+      "partOfSpeech": "n",
+      "properNoun": true,
+      "senses": [
+        {
+          "id": "custom:sen:pen-name",
+          "definitions": ["The pen name and online identity used by the developer and author of xensenx.dev."],
+          "examples": [{"text": "Sen is my pen name and the identity I use online.", "source": "src/content/views/about-me.tsx"}],
+          "sources": ["src/content/views/about-me.tsx", "src/content/views/about-site.tsx"]
+        }
+      ]
+    },
+    {
+      "id": "custom:webxreader",
+      "headword": "WebXReader",
+      "partOfSpeech": "n",
+      "properNoun": true,
+      "senses": [
+        {
+          "id": "custom:webxreader:application",
+          "definitions": ["A local-first web application for organizing a personal digital library and reading books, documents and comics within a browser."],
+          "sources": ["https://github.com/xensenx/WebXReader/blob/main/README.md"]
+        }
+      ]
+    },
+    {
+      "id": "custom:vectorquo",
+      "headword": "VectorQuo",
+      "partOfSpeech": "n",
+      "properNoun": true,
+      "senses": [
+        {
+          "id": "custom:vectorquo:research",
+          "definitions": ["A research and design initiative exploring efficient, accurate raster-to-vector conversion as part of the proposed Digital Document Reconstruction project."],
+          "sources": ["src/content/views/research-vectorquo.tsx", "src/content/views/work.tsx"]
+        }
+      ]
+    },
+    {
+      "id": "custom:secure-smart-sync",
+      "headword": "Secure Smart Sync",
+      "partOfSpeech": "n",
+      "properNoun": true,
+      "senses": [
+        {
+          "id": "custom:secure-smart-sync:plugin",
+          "definitions": ["An Obsidian plugin for synchronizing a note vault across devices using the user's own Cloudflare R2 storage."],
+          "sources": ["src/content/views/work.tsx", "https://github.com/Secure-Smart-Sync/Secure-Smart-Sync"]
+        }
+      ]
+    },
+    {
+      "id": "custom:goblect",
+      "headword": "Goblect",
+      "partOfSpeech": "n",
+      "properNoun": true,
+      "senses": [
+        {
+          "id": "custom:goblect:toolkit",
+          "definitions": ["A browser-based security and cryptography toolkit with local utilities for tasks including encryption, password generation and integrity checking."],
+          "sources": ["https://goblect.pages.dev/", "https://github.com/Goblect/Goblect"]
+        }
+      ]
+    },
+    {
+      "id": "custom:digital-document-reconstruction",
+      "headword": "Digital Document Reconstruction",
+      "partOfSpeech": "n",
+      "properNoun": true,
+      "aliases": ["DDR"],
+      "senses": [
+        {
+          "id": "custom:digital-document-reconstruction:project",
+          "definitions": ["Sen's proposed research initiative for reconstructing flattened documents into manipulable digital representations, including their text, graphics, typography, layout and other structural components."],
+          "sources": ["src/content/views/about-me.tsx", "src/content/views/research-vectorquo.tsx", "src/content/views/work.tsx"]
+        }
+      ]
+    }
+  ]
+}
