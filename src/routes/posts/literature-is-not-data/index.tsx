@@ -1,7 +1,9 @@
 import { component$ } from '@builder.io/qwik';
+import { PageView } from '../../../components/site-shell';
+import { sitePageHead } from '../../../content/site-page-head';
 
-export const PostsLiteratureIsNotDataContent = component$(() => (
-  <>
+export default component$(() => (
+  <PageView path="/posts/literature-is-not-data/">
     <main class="article-page">
       <article class="article-content">
         <div class="vil-banner">
@@ -35,5 +37,11 @@ export const PostsLiteratureIsNotDataContent = component$(() => (
         </div>
       </article>
     </main>
-  </>
+  </PageView>
 ));
+
+export const head = sitePageHead(
+  '/posts/literature-is-not-data/',
+  "Literature is not just Data! - xensenx",
+  "An essay on human narrative, abstraction, and the fundamental role of literature beyond just being data.",
+);

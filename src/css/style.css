@@ -65,8 +65,23 @@ html {
   background: var(--bg);
   scrollbar-gutter: stable;
 }
-html.xsn-scroll-restore { scroll-behavior: auto !important; }
-html.xsn-scroll-restore body { opacity: 0; pointer-events: none; }
+[data-navigation-pending] { outline: 1px solid currentColor; outline-offset: 3px; }
+[data-navigation-content]:focus { outline: none; }
+::view-transition { pointer-events: none; }
+#site-navigation-status:not(:empty) {
+  position: fixed;
+  z-index: 75;
+  inset-inline: max(12px, env(safe-area-inset-left));
+  bottom: max(16px, env(safe-area-inset-bottom));
+  width: fit-content;
+  margin-inline: auto;
+  padding: 8px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--text);
+  background: var(--surface);
+  font-family: var(--ui);
+}
 
 body {
   min-width: 320px;
@@ -433,7 +448,8 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 .project-card,
 .future-card { padding: 22px; border: 1px solid var(--line); border-radius: 13px; background: var(--surface); transition: border-color 150ms ease, transform 150ms ease; }
 .project-card:hover { border-color: color-mix(in srgb, var(--accent) 48%, var(--line)); }
-.research-card { cursor: pointer; }
+.research-card { position: relative; }
+.research-card-link::after { position: absolute; inset: 0; content: ''; }
 .research-card:active { transform: scale(0.995); }
 .project-top { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; margin-bottom: 10px; }
 .project-name,

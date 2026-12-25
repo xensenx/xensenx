@@ -1,7 +1,9 @@
 import { component$ } from '@builder.io/qwik';
+import { PageView } from '../../../components/site-shell';
+import { sitePageHead } from '../../../content/site-page-head';
 
-export const PostsTheLegendOfGobGobletContent = component$(() => (
-  <>
+export default component$(() => (
+  <PageView path="/posts/the-legend-of-gob-goblet/">
     <main class="article-page">
       <article class="article-content">
         <div class="vil-banner">
@@ -51,5 +53,11 @@ export const PostsTheLegendOfGobGobletContent = component$(() => (
         </div>
       </article>
     </main>
-  </>
+  </PageView>
 ));
+
+export const head = sitePageHead(
+  '/posts/the-legend-of-gob-goblet/',
+  "The Legend of Gob Goblet - xensenx",
+  "The origin story of a strange digital creature that protects files, and the pact humanity made with it.",
+);

@@ -1,7 +1,9 @@
 import { component$ } from '@builder.io/qwik';
+import { PageView } from '../../components/site-shell';
+import { sitePageHead } from '../../content/site-page-head';
 
-export const WorkContent = component$(() => (
-  <>
+export default component$(() => (
+  <PageView path="/work/">
     <main class="work-page">
       <h1 class="work-page-title">Work</h1>
       <div class="work-tabs" role="tablist" aria-label="Work categories">
@@ -66,7 +68,7 @@ export const WorkContent = component$(() => (
         <section class="work-section">
           <h2 class="work-section-label">Research</h2>
           <div class="projects-list">
-            <article class="project-card research-card" data-href="/research/vectorquo/" tabIndex={0} role="link" aria-label="Read VectorQuo research note">
+            <article class="project-card research-card">
               <div class="project-main">
                 <div class="project-top">
                   <span class="project-name">VectorQuo</span>
@@ -76,7 +78,7 @@ export const WorkContent = component$(() => (
                 A focused research initiative into accurate, efficient, and broadly applicable raster-to-vector conversion — from simple logos to complex illustrations, posters, and realistic imagery.
               </p>
                 <div class="project-links">
-                  <a href="/research/vectorquo/" class="project-link">Read Note →</a>
+                  <a href="/research/vectorquo/" class="project-link research-card-link" aria-label="Read VectorQuo research note">Read Note →</a>
                 </div>
               </div>
             </article>
@@ -99,5 +101,11 @@ export const WorkContent = component$(() => (
         </section>
       </div>
     </main>
-  </>
+  </PageView>
 ));
+
+export const head = sitePageHead(
+  '/work/',
+  "Work - xensenx",
+  "Notable projects and research by Sen — Secure Smart Sync, Project Quagmire, Gob-Goblet, and ongoing research including VectorQuo.",
+);

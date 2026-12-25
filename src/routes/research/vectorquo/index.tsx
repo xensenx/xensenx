@@ -1,7 +1,9 @@
 import { component$ } from '@builder.io/qwik';
+import { PageView } from '../../../components/site-shell';
+import { sitePageHead } from '../../../content/site-page-head';
 
-export const ResearchVectorquoContent = component$(() => (
-  <>
+export default component$(() => (
+  <PageView path="/research/vectorquo/">
     <main class="article-page">
       <article class="article-content">
         <h1 class="article-title">VectorQuo</h1>
@@ -46,5 +48,11 @@ export const ResearchVectorquoContent = component$(() => (
         </div>
       </article>
     </main>
-  </>
+  </PageView>
 ));
+
+export const head = sitePageHead(
+  '/research/vectorquo/',
+  "VectorQuo — Research Note — xensenx",
+  "VectorQuo: a focused research initiative into accurate, efficient, and broadly applicable raster-to-vector conversion.",
+);

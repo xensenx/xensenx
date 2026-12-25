@@ -1,26 +1,10 @@
-import { component$, $, useSignal, useVisibleTask$, type Signal } from '@builder.io/qwik';
-import { Link, useLocation, useNavigate } from '@builder.io/qwik-city';
-import { getSitePage } from '../content/site-pages';
+import { component$, $, Slot, useSignal, useVisibleTask$, type Signal } from '@builder.io/qwik';
 import { DictionaryPanel } from './dictionary-panel';
 
 type DialogKind = 'about' | 'email' | undefined;
 
 const EMAIL = 'hello@xensenx.dev';
-const NAVIGATION_STACK_KEY = 'xsn_navigation_stack';
 const WORK_TAB_KEY = 'xsn_work_tab';
-
-type PreviousPage = { url: string; x: number; y: number };
-
-function savePreviousPage(url: string, x: number, y: number) {
-  try {
-    const stored = sessionStorage.getItem(NAVIGATION_STACK_KEY);
-    const stack = stored ? JSON.parse(stored) as PreviousPage[] : [];
-    stack.push({ url, x, y });
-    sessionStorage.setItem(NAVIGATION_STACK_KEY, JSON.stringify(stack.slice(-50)));
-  } catch {
-    // Browser history remains available when session storage is unavailable.
-  }
-}
 
 function updatePostCards(root: HTMLElement, query: string, category: string) {
   let visible = 0;
@@ -37,18 +21,21 @@ function updatePostCards(root: HTMLElement, query: string, category: string) {
 
 function activateWorkTab(root: HTMLElement, tabId: string) {
   try { sessionStorage.setItem(WORK_TAB_KEY, tabId); } catch { /* Tab state is a convenience. */ }
-  let selectedTab: HTMLButtonElement | undefined;
   for (const tab of root.querySelectorAll<HTMLButtonElement>('.work-tab')) {
     const active = tab.dataset.tab === tabId;
     tab.classList.toggle('active', active);
     tab.setAttribute('aria-selected', String(active));
-    if (active) selectedTab = tab;
   }
   for (const panel of root.querySelectorAll<HTMLElement>('.work-tab-panel')) {
     const active = panel.id === `tab-${tabId}`;
     panel.hidden = !active;
     panel.classList.toggle('hidden', !active);
   }
+  updateWorkTabIndicator(root);
+}
+
+function updateWorkTabIndicator(root: HTMLElement) {
+  const selectedTab = root.querySelector<HTMLButtonElement>('.work-tab.active');
   const tabList = root.querySelector<HTMLElement>('.work-tabs');
   if (selectedTab && tabList) {
     tabList.style.setProperty('--work-tab-left', `${selectedTab.offsetLeft - tabList.clientLeft}px`);
@@ -65,9 +52,9 @@ export const SiteHeader = component$((props: { active: string; dictionaryRequest
             <span>xensenx</span><span class="site-brand-caret" aria-hidden="true">▾</span>
           </summary>
           <nav class="site-brand-menu" aria-label="Site menu">
-            <Link class="site-brand-menu-item" href="/about-site/">about site</Link>
-            <Link class="site-brand-menu-item" href="/privacy/">privacy policy</Link>
-            <Link class="site-brand-menu-item" href="/sitemap/">sitemap</Link>
+            <a class="site-brand-menu-item" href="/about-site/">about site</a>
+            <a class="site-brand-menu-item" href="/privacy/">privacy policy</a>
+            <a class="site-brand-menu-item" href="/sitemap/">sitemap</a>
             <button class="site-brand-menu-item" type="button" data-dictionary-open aria-controls="dictionary-panel" onClick$={(_, button) => {
               const menu = button.closest('details');
               if (menu) menu.open = false;
@@ -76,10 +63,10 @@ export const SiteHeader = component$((props: { active: string; dictionaryRequest
           </nav>
         </details>
         <nav class="site-nav" aria-label="Main navigation">
-          <Link href="/" aria-current={props.active === 'home' ? 'page' : undefined}>mind</Link>
-          <Link href="/posts/" aria-current={props.active === 'posts' ? 'page' : undefined}>posts</Link>
-          <Link href="/work/" aria-current={props.active === 'work' ? 'page' : undefined}>work</Link>
-          <Link href="/contact/" aria-current={props.active === 'contact' ? 'page' : undefined}>contact</Link>
+          <a href="/" aria-current={props.active === 'home' ? 'page' : undefined}>mind</a>
+          <a href="/posts/" aria-current={props.active === 'posts' ? 'page' : undefined}>posts</a>
+          <a href="/work/" aria-current={props.active === 'work' ? 'page' : undefined}>work</a>
+          <a href="/contact/" aria-current={props.active === 'contact' ? 'page' : undefined}>contact</a>
         </nav>
       </div>
     </header>
@@ -113,19 +100,12 @@ export const SiteHeader = component$((props: { active: string; dictionaryRequest
           menu.querySelector('summary')?.focus();
         }
       }} />
-      <nav id="mobile-page-nav" class="mobile-nav-panel" aria-label="Mobile navigation" onClick$={(event) => {
-        if (!(event.target as HTMLElement).closest('a[href]')) return;
-        const menu = (event.target as HTMLElement).closest<HTMLDetailsElement>('.mobile-nav-dropdown');
-        if (menu) {
-          menu.open = false;
-          menu.querySelector('summary')?.focus();
-        }
-      }}>
+      <nav id="mobile-page-nav" class="mobile-nav-panel" aria-label="Mobile navigation">
         <div class="mobile-nav-heading"><span class="eyebrow">navigate</span></div>
-        <Link class="mobile-nav-link" href="/" aria-current={props.active === 'home' ? 'page' : undefined}>mind</Link>
-        <Link class="mobile-nav-link" href="/posts/" aria-current={props.active === 'posts' ? 'page' : undefined}>posts</Link>
-        <Link class="mobile-nav-link" href="/work/" aria-current={props.active === 'work' ? 'page' : undefined}>work</Link>
-        <Link class="mobile-nav-link" href="/contact/" aria-current={props.active === 'contact' ? 'page' : undefined}>contact</Link>
+        <a class="mobile-nav-link" href="/" aria-current={props.active === 'home' ? 'page' : undefined}>mind</a>
+        <a class="mobile-nav-link" href="/posts/" aria-current={props.active === 'posts' ? 'page' : undefined}>posts</a>
+        <a class="mobile-nav-link" href="/work/" aria-current={props.active === 'work' ? 'page' : undefined}>work</a>
+        <a class="mobile-nav-link" href="/contact/" aria-current={props.active === 'contact' ? 'page' : undefined}>contact</a>
       </nav>
     </details>
   </>
@@ -136,9 +116,9 @@ export const SiteFooter = component$(() => (
     <div class="footer-inner">
       <span>© {new Date().getFullYear()} Sen</span>
       <nav aria-label="Footer navigation">
-        <Link href="/about-site/">About</Link>
-        <Link href="/privacy/">Privacy</Link>
-        <Link href="/sitemap/">Sitemap</Link>
+        <a href="/about-site/">About</a>
+        <a href="/privacy/">Privacy</a>
+        <a href="/sitemap/">Sitemap</a>
         <a href="https://github.com/xensenx" target="_blank" rel="noopener noreferrer">GitHub</a>
         <a href="https://ko-fi.com/xensenx" target="_blank" rel="noopener noreferrer">Ko-fi</a>
       </nav>
@@ -179,183 +159,55 @@ const ContactDialog = component$((props: { kind: Signal<DialogKind>; copied: Sig
   );
 });
 
-export const PageView = component$((props: { path: string }) => {
-  const page = getSitePage(props.path);
+export const PageView = component$((props: { path: string; missing?: boolean }) => {
   const dialogKind = useSignal<DialogKind>();
   const emailCopied = useSignal(false);
   const pageRoot = useSignal<HTMLElement>();
   const dictionaryRequest = useSignal(0);
   const postCategory = useSignal('all');
-  const location = useLocation();
-  const navigate = useNavigate();
-
-  useVisibleTask$(({ cleanup }) => {
-    const restoreWorkTab = () => {
-      if (window.location.pathname.replace(/\/+$/, '') !== '/work') return;
-      const root = document.querySelector<HTMLElement>('.page-content');
-      if (!root?.querySelector('.work-tab')) return;
-      let tabId = root.querySelector<HTMLButtonElement>('.work-tab.active')?.dataset.tab || 'projects';
-      try {
-        const savedTab = sessionStorage.getItem(WORK_TAB_KEY);
-        if (savedTab && ['projects', 'research', 'future'].includes(savedTab)) tabId = savedTab;
-      } catch {
-        // Keep the currently active tab if session storage is unavailable.
-      }
-      activateWorkTab(root, tabId);
-    };
-    const restorePendingPage = () => {
-      const root = document.documentElement;
-      if (!root.classList.contains('xsn-scroll-restore')) return;
-      try {
-        const saved = sessionStorage.getItem('xsn_page_restore');
-        if (!saved) return;
-        const position = JSON.parse(saved) as { url?: string; x?: number; y?: number; token?: string };
-        const currentUrl = `${window.location.pathname}${window.location.search}`;
-        if (position.url !== currentUrl || !Number.isFinite(position.x) || !Number.isFinite(position.y)) return;
-        sessionStorage.removeItem('xsn_page_restore');
-        requestAnimationFrame(() => requestAnimationFrame(() => {
-          window.scrollTo(position.x!, position.y!);
-          root.classList.remove('xsn-scroll-restore');
-        }));
-      } catch {
-        try { sessionStorage.removeItem('xsn_page_restore'); } catch { /* Restore state is optional. */ }
-        root.classList.remove('xsn-scroll-restore');
-      }
-    };
-    const reconcilePageState = () => {
-      restoreWorkTab();
-      restorePendingPage();
-    };
-    const observer = new MutationObserver(reconcilePageState);
-    const reconcileBackStack = () => {
-      try {
-        const stored = sessionStorage.getItem(NAVIGATION_STACK_KEY);
-        const stack = stored ? JSON.parse(stored) as PreviousPage[] : [];
-        const currentUrl = `${window.location.pathname}${window.location.search}`;
-        if (stack[stack.length - 1]?.url === currentUrl) {
-          stack.pop();
-          sessionStorage.setItem(NAVIGATION_STACK_KEY, JSON.stringify(stack));
-        }
-      } catch {
-        // Keep native browser history working if session storage is unavailable.
-      }
-    };
-    observer.observe(document.body, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ['q:route'],
-    });
-    window.addEventListener('popstate', reconcileBackStack);
-    window.addEventListener('resize', restoreWorkTab, { passive: true });
-    reconcilePageState();
-    cleanup(() => {
-      observer.disconnect();
-      window.removeEventListener('popstate', reconcileBackStack);
-      window.removeEventListener('resize', restoreWorkTab);
-    });
+  useVisibleTask$(({ track, cleanup }) => {
+    const path = track(() => props.path);
+    const root = track(() => pageRoot.value);
+    if (path.replace(/\/$/, '') !== '/work' || !root) return;
+    const tabList = root.querySelector<HTMLElement>('.work-tabs');
+    if (!tabList) return;
+    let tab = 'projects';
+    try {
+      const saved = sessionStorage.getItem(WORK_TAB_KEY);
+      if (saved && ['projects', 'research', 'future'].includes(saved)) tab = saved;
+    } catch { /* Tab state is a convenience. */ }
+    activateWorkTab(root, tab);
+    const observer = new ResizeObserver(() => updateWorkTabIndicator(root));
+    observer.observe(tabList);
+    cleanup(() => observer.disconnect());
   }, { strategy: 'document-ready' });
 
-  const returnToPreviousPage = $(async () => {
-    let previous: PreviousPage | undefined;
-    try {
-      const stored = sessionStorage.getItem(NAVIGATION_STACK_KEY);
-      const stack = stored ? JSON.parse(stored) as PreviousPage[] : [];
-      previous = stack.pop();
-      sessionStorage.setItem(NAVIGATION_STACK_KEY, JSON.stringify(stack));
-    } catch {
-      previous = undefined;
-    }
-    if (!previous) {
-      if (window.history.length > 1) window.history.back();
-      return;
-    }
-
-    let shouldRestore = false;
-    let restoreToken: string | undefined;
-    try {
-      const target = new URL(previous.url, location.url);
-      restoreToken = `${Date.now()}-${Math.random()}`;
-      sessionStorage.setItem('xsn_page_restore', JSON.stringify({
-        url: `${target.pathname}${target.search}`,
-        x: previous.x,
-        y: previous.y,
-        token: restoreToken,
-      }));
-      document.documentElement.classList.add('xsn-scroll-restore');
-      shouldRestore = true;
-      window.setTimeout(() => {
-        try {
-          const pending = sessionStorage.getItem('xsn_page_restore');
-          if (!pending || JSON.parse(pending).token !== restoreToken) return;
-          sessionStorage.removeItem('xsn_page_restore');
-        } catch {
-          // A failed fallback restore should still reveal the page.
-        }
-        document.documentElement.classList.remove('xsn-scroll-restore');
-      }, 2500);
-    } catch {
-      // Navigate to the previous page even if its scroll position cannot be saved.
-    }
-    // Replace the current subpage entry so browser Back does not send the user
-    // right back to the page they just left.
-    try {
-      await navigate(previous.url, { replaceState: true, scroll: !shouldRestore });
-    } catch {
-      sessionStorage.removeItem('xsn_page_restore');
-      document.documentElement.classList.remove('xsn-scroll-restore');
-    }
-  });
-
-  if (!page) {
+  if (props.missing) {
     return (
-      <div class="site-shell" onClick$={async (event) => {
-        const target = event.target as HTMLElement;
-        const anchor = target.closest<HTMLAnchorElement>('a[href]');
-        if (!anchor || event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || anchor.hasAttribute('download') || (anchor.target && anchor.target !== '_self')) return;
-        const destination = new URL(anchor.href, location.url);
-        const currentUrl = `${location.url.pathname}${location.url.search}${location.url.hash}`;
-        const next = `${destination.pathname}${destination.search}${destination.hash}`;
-        if (destination.origin !== location.url.origin || destination.pathname.includes('.') || next === currentUrl) return;
-        event.preventDefault();
-        savePreviousPage(currentUrl, window.scrollX, window.scrollY);
-        await navigate(next);
-      }}>
+      <div class="site-shell" data-site-path={props.path}>
         <SiteHeader active="" dictionaryRequest={dictionaryRequest} />
-        <button class="page-back-button" type="button" onClick$={returnToPreviousPage}>← back</button>
-        <main class="page-not-found" ref={pageRoot}><p class="eyebrow">404</p><h1>That page isn’t here.</h1><Link class="button button-primary" href="/">Return home</Link></main>
+        <a class="page-back-button" href="/" data-site-back>← back</a>
+        <main class="page-not-found" ref={pageRoot} data-navigation-content tabIndex={-1}><p class="eyebrow">404</p><h1>That page isn’t here.</h1><a class="button button-primary" href="/">Return home</a></main>
         <SiteFooter />
         <DictionaryPanel pageRoot={pageRoot} path={props.path} openRequest={dictionaryRequest} />
       </div>
     );
   }
 
-  const PageContent = page.component;
-  const active = page.route === '' ? 'home' : page.route.split('/')[0];
-  const isArticle = page.route.startsWith('posts/') || page.route.startsWith('research/');
-  const showBackButton = page.route !== '' && !['posts', 'work', 'contact'].includes(page.route);
+  const route = props.path.replace(/^\/+|\/+$/g, '');
+  const active = route.split('/')[0] || 'home';
+  const isArticle = route.startsWith('posts/') || route.startsWith('research/');
+  const showBackButton = route !== '' && !['posts', 'work', 'contact'].includes(route);
 
   return (
     <div
       class="site-shell"
-      onClick$={async (event) => {
-        const target = event.target as HTMLElement;
-        const anchor = target.closest<HTMLAnchorElement>('a[href]');
-        if (anchor && event.button === 0 && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && !anchor.hasAttribute('download') && (!anchor.target || anchor.target === '_self')) {
-          const destination = new URL(anchor.href, location.url);
-          const currentUrl = `${location.url.pathname}${location.url.search}${location.url.hash}`;
-          const next = `${destination.pathname}${destination.search}${destination.hash}`;
-          if (destination.origin === location.url.origin && !destination.pathname.includes('.') && next !== currentUrl && (destination.pathname !== location.url.pathname || destination.search !== location.url.search)) {
-            event.preventDefault();
-            savePreviousPage(currentUrl, window.scrollX, window.scrollY);
-            await navigate(next);
-            return;
-          }
+      data-site-path={props.path}
+      onClick$={(event) => {
+        const target = event.target;
+        if (target instanceof Element && !target.closest('.site-brand-dropdown, a[href]')) {
+          document.querySelector<HTMLDetailsElement>('.site-brand-dropdown[open]')?.removeAttribute('open');
         }
-        const dropdown = target.closest<HTMLDetailsElement>('.site-brand-dropdown');
-        if (dropdown) return;
-        const menu = document.querySelector<HTMLDetailsElement>('.site-brand-dropdown');
-        if (menu) menu.open = false;
       }}
       onKeyDown$={(event) => {
         if (event.key === 'Escape') {
@@ -387,18 +239,6 @@ export const PageView = component$((props: { path: string }) => {
           if (status?.classList.contains('mc-status-error')) { status.classList.remove('mc-status-error'); status.textContent = ''; }
         }}
         onMouseDown$={(event) => { if ((event.target as HTMLElement).closest('.mc-tool')) event.preventDefault(); }}
-        onKeyDown$={async (event) => {
-          const card = (event.target as HTMLElement).closest<HTMLElement>('.research-card');
-          if (card && !(event.target as HTMLElement).closest('a, button') && (event.key === 'Enter' || event.key === ' ')) {
-            const destination = card.dataset.href;
-            if (destination) {
-              event.preventDefault();
-              const url = new URL(destination, location.url);
-              savePreviousPage(`${location.url.pathname}${location.url.search}${location.url.hash}`, window.scrollX, window.scrollY);
-              await navigate(`${url.pathname}${url.search}${url.hash}`);
-            }
-          }
-        }}
         onClick$={async (event) => {
           const root = pageRoot.value;
           const target = event.target as HTMLElement;
@@ -414,14 +254,6 @@ export const PageView = component$((props: { path: string }) => {
 
           const workTab = target.closest<HTMLButtonElement>('.work-tab');
           if (workTab?.dataset.tab) activateWorkTab(root, workTab.dataset.tab);
-
-          const researchCard = target.closest<HTMLElement>('.research-card');
-          if (researchCard && !target.closest('a') && researchCard.dataset.href) {
-            const destination = new URL(researchCard.dataset.href, location.url);
-            event.preventDefault();
-            savePreviousPage(`${location.url.pathname}${location.url.search}${location.url.hash}`, window.scrollX, window.scrollY);
-            await navigate(`${destination.pathname}${destination.search}${destination.hash}`);
-          }
 
           const editorTool = target.closest<HTMLButtonElement>('.mc-tool');
           if (editorTool) {
@@ -551,9 +383,9 @@ export const PageView = component$((props: { path: string }) => {
           }
         }}
       >
-        <div class={isArticle ? 'page-content page-content-article' : 'page-content'} ref={pageRoot}>
-          {showBackButton && <button class="page-back-button" type="button" onClick$={returnToPreviousPage}>← back</button>}
-          <PageContent />
+        <div class={isArticle ? 'page-content page-content-article' : 'page-content'} ref={pageRoot} data-navigation-content tabIndex={-1}>
+          {showBackButton && <a class="page-back-button" href={isArticle ? (active === 'posts' ? '/posts/' : '/work/') : '/'} data-site-back>← back</a>}
+          <Slot />
         </div>
         <SiteFooter />
         <ContactDialog kind={dialogKind} copied={emailCopied} />

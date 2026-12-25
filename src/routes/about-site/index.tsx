@@ -1,7 +1,9 @@
 import { component$ } from '@builder.io/qwik';
+import { PageView } from '../../components/site-shell';
+import { sitePageHead } from '../../content/site-page-head';
 
-export const AboutSiteContent = component$(() => (
-  <>
+export default component$(() => (
+  <PageView path="/about-site/">
     <main class="article-page about-page">
       <article class="article-content about-content">
         <div class="article-title-row">
@@ -17,5 +19,11 @@ export const AboutSiteContent = component$(() => (
         </div>
       </article>
     </main>
-  </>
+  </PageView>
 ));
+
+export const head = sitePageHead(
+  '/about-site/',
+  "About - xensenx",
+  "About xensenx.",
+);

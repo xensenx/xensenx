@@ -1,7 +1,9 @@
 import { component$ } from '@builder.io/qwik';
+import { PageView } from '../../components/site-shell';
+import { sitePageHead } from '../../content/site-page-head';
 
-export const PostsContent = component$(() => (
-  <>
+export default component$(() => (
+  <PageView path="/posts/">
     <main class="posts-page">
       <h1 class="posts-page-title">Posts</h1>
       <div class="posts-controls">
@@ -52,5 +54,11 @@ export const PostsContent = component$(() => (
       </div>
       <p class="posts-empty" id="posts-empty" hidden={true}>No posts match your search.</p>
     </main>
-  </>
+  </PageView>
 ));
+
+export const head = sitePageHead(
+  '/posts/',
+  "Posts — xensenx",
+  "Writing by Sen — essays, poems, and ideas. Thoughts on life, technology, and everything in between.",
+);

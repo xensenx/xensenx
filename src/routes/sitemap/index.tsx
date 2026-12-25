@@ -1,7 +1,9 @@
 import { component$ } from '@builder.io/qwik';
+import { PageView } from '../../components/site-shell';
+import { sitePageHead } from '../../content/site-page-head';
 
-export const SitemapContent = component$(() => (
-  <>
+export default component$(() => (
+  <PageView path="/sitemap/">
     <main class="privacy-page">
       <h1>Sitemap</h1>
       <p class="privacy-updated">every page on xensenx.dev</p>
@@ -27,5 +29,11 @@ export const SitemapContent = component$(() => (
         <li><a href="/sitemap/">Sitemap</a> — you are here.</li>
       </ul>
     </main>
-  </>
+  </PageView>
 ));
+
+export const head = sitePageHead(
+  '/sitemap/',
+  "Sitemap — xensenx",
+  "A complete map of xensenx.dev — every page and where to find it.",
+);

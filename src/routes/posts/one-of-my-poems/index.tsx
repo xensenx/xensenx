@@ -1,7 +1,9 @@
 import { component$ } from '@builder.io/qwik';
+import { PageView } from '../../../components/site-shell';
+import { sitePageHead } from '../../../content/site-page-head';
 
-export const PostsOneOfMyPoemsContent = component$(() => (
-  <>
+export default component$(() => (
+  <PageView path="/posts/one-of-my-poems/">
     <main class="article-page">
       <article class="article-content">
         <div class="vil-banner">
@@ -26,5 +28,11 @@ export const PostsOneOfMyPoemsContent = component$(() => (
         </div>
       </article>
     </main>
-  </>
+  </PageView>
 ));
+
+export const head = sitePageHead(
+  '/posts/one-of-my-poems/',
+  "One of my poems - xensenx",
+  "The Source of Me — a poem by Sen about time, boredom, and the quiet cost of losing both.",
+);

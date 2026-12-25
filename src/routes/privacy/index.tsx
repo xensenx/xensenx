@@ -1,7 +1,9 @@
 import { component$ } from '@builder.io/qwik';
+import { PageView } from '../../components/site-shell';
+import { sitePageHead } from '../../content/site-page-head';
 
-export const PrivacyContent = component$(() => (
-  <>
+export default component$(() => (
+  <PageView path="/privacy/">
     <main class="privacy-page">
       <h1>Privacy Policy</h1>
       <p class="privacy-updated">Last updated: December 25, 2026</p>
@@ -67,5 +69,11 @@ export const PrivacyContent = component$(() => (
       <h2>9. Contact</h2>
       <p>For questions about this privacy policy or the handling of information submitted through the website, contact:<br /><a href="mailto:xensenx.dev@gmail.com">xensenx.dev@gmail.com</a></p>
     </main>
-  </>
+  </PageView>
 ));
+
+export const head = sitePageHead(
+  '/privacy/',
+  "Privacy Policy - xensenx",
+  "Privacy policy for xensenx.dev. A personal space for writing, projects, and ideas without unnecessary tracking or data collection.",
+);

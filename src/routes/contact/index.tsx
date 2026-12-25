@@ -1,7 +1,9 @@
 import { component$, useSignal, useVisibleTask$ } from '@builder.io/qwik';
 import { initContactFlow } from '../../animations/contact-flow';
+import { PageView } from '../../components/site-shell';
+import { sitePageHead } from '../../content/site-page-head';
 
-export const ContactContent = component$(() => {
+export default component$(() => {
   const page = useSignal<HTMLElement>();
   const canvas = useSignal<HTMLCanvasElement>();
 
@@ -11,7 +13,7 @@ export const ContactContent = component$(() => {
   }, { strategy: 'intersection-observer' });
 
   return (
-    <>
+    <PageView path="/contact/">
     <main class="contact-page" ref={page}>
       <canvas id="contact-flow-canvas" class="contact-flow-canvas" ref={canvas} aria-hidden="true"></canvas>
       <section class="contact-body" aria-labelledby="contact-heading">
@@ -111,6 +113,12 @@ export const ContactContent = component$(() => {
         </div>
       </section>
     </main>
-    </>
+    </PageView>
   );
 });
+
+export const head = sitePageHead(
+  '/contact/',
+  "Contact - xensenx",
+  "Get in touch with Sen — developer of xensenx.",
+);

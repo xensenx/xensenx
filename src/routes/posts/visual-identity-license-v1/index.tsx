@@ -1,7 +1,9 @@
 import { component$ } from '@builder.io/qwik';
+import { PageView } from '../../../components/site-shell';
+import { sitePageHead } from '../../../content/site-page-head';
 
-export const PostsVisualIdentityLicenseV1Content = component$(() => (
-  <>
+export default component$(() => (
+  <PageView path="/posts/visual-identity-license-v1/">
     <main class="article-page">
       <article class="article-content">
         <div class="vil-banner">
@@ -139,5 +141,11 @@ OR OTHER DEALINGS IN THE ASSETS.</pre>
         </div>
       </article>
     </main>
-  </>
+  </PageView>
 ));
+
+export const head = sitePageHead(
+  '/posts/visual-identity-license-v1/',
+  "Visual Identity License v1 - xensenx",
+  "The Visual Identity License (VIL) protects brand identity in open-source projects independently of the software license.",
+);
