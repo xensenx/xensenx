@@ -1,9 +1,10 @@
-import { component$, noSerialize, useSignal, useVisibleTask$, type NoSerialize, type Signal } from '@builder.io/qwik';
+import { component$, noSerialize, useContext, useSignal, useVisibleTask$, type NoSerialize, type Signal } from '@builder.io/qwik';
 import { createDictionaryController, getSessionLocal, type DictionaryController, type PanelState } from '../dictionary/controller';
 import { watchSelection } from '../dictionary/selection';
 import { DICTIONARY_ASSETS } from '../dictionary/local';
 import { EXTERNAL_LICENSE } from '../dictionary/model';
 import { lexicalQuery } from '../dictionary/normalize';
+import { DictionaryOpenContext } from '../dictionary/open-request';
 import type { Match, Sense } from '../dictionary/model';
 
 const parts: Record<string, string> = { n: 'Noun', v: 'Verb', a: 'Adjective', s: 'Adjective', r: 'Adverb' };
@@ -46,9 +47,9 @@ function entryView(match: Match) {
   );
 }
 
-export const DictionaryPanel = component$((props: { pageRoot: Signal<HTMLElement | undefined>; path: string; openRequest: Signal<number> }) => {
+export const DictionaryPanel = component$((props: { pageRoot: Signal<HTMLElement | undefined>; path: string }) => {
   const panel = useSignal<HTMLElement>();
-  const handledOpen = useSignal(0);
+  const { request: openRequest, handled: handledOpen } = useContext(DictionaryOpenContext);
   const state = useSignal<PanelState>({ status: 'closed', query: '' });
   const controller = useSignal<NoSerialize<DictionaryController>>();
 
@@ -84,19 +85,18 @@ export const DictionaryPanel = component$((props: { pageRoot: Signal<HTMLElement
   }, { strategy: 'document-ready' });
 
   useVisibleTask$(({ track, cleanup }) => {
-    const request = track(() => props.openRequest.value);
+    const request = track(() => openRequest.value);
     const instance = track(() => controller.value);
     const element = track(() => panel.value);
     if (request === handledOpen.value || !instance || !element) return;
+    handledOpen.value = request;
     instance.open();
     const focus = () => {
       const field = element.querySelector<HTMLInputElement>('#dict-query');
       if (!field || !element.classList.contains('is-open')) return false;
       field.focus({ preventScroll: true });
       field.select();
-      if (document.activeElement !== field) return false;
-      handledOpen.value = request;
-      return true;
+      return document.activeElement === field;
     };
     if (focus()) return;
     const observer = new MutationObserver(() => { if (focus()) observer.disconnect(); });
