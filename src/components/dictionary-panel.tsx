@@ -124,6 +124,7 @@ export const DictionaryPanel = component$((props: { pageRoot: Signal<HTMLElement
         {result.status === 'external-error' && <p class="dict-empty" role="status">FreeDictionaryAPI.com is unavailable or returned an invalid response. Please try again later.</p>}
         {result.status === 'rate-limit' && <p class="dict-empty" role="status">FreeDictionaryAPI.com has reached its request limit. Try again{result.retryAt ? ` after ${new Date(result.retryAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ' later'}.</p>}
         {result.matches?.map(entryView)}
+        {result.pendingBases && <p class="dict-loading" role="status">Checking other possible base words…</p>}
         {result.incomplete && <p class="dict-empty" role="status">Some local dictionary data could not be loaded.</p>}
         {retry && <button type="button" class="button dict-action" onClick$={() => controller.value?.retry()}>Try again</button>}
         {result.matches?.some(match => match.entry.origin === 'wordnet') && <p class="dict-attribution">

@@ -177,6 +177,9 @@ try {
 
   mockApi = true;
   await cdp('Fetch.enable', { patterns: [{ urlPattern: 'https://freedictionaryapi.com/api/v1/entries/en/*' }, { urlPattern: 'https://api.web3forms.com/*' }] });
+  await evaluate(`document.querySelector("#mc-name").value="Illustrative Name";
+    document.querySelector("#mc-email").value="illustrative@example.invalid";
+    document.querySelector("#mc-subject").value="Unrelated subject"`);
   await selectEditor('zzyxprivatetestterm', 'Surrounding private text ', ' remains local');
   await waitPanel('Allow external lookup');
   assert.equal(externalRequests.length, 0, 'Editable selection must not trigger external request before consent');
@@ -201,7 +204,11 @@ try {
   assert.equal(await evaluate('!!document.querySelector(".dict-panel .dict-action")'), false);
   console.log('Contact identity field did not offer or invoke external lookup.');
   await click('#dict-close');
-  await delay(250);
+  await waitFor(() => evaluate('!document.querySelector(".dict-panel.is-open")'), 'panel close before email selection');
+  await evaluate('document.querySelector("#mc-email").focus(); document.querySelector("#mc-email").select()');
+  await delay(200);
+  assert.equal(externalRequests.length, 1, 'The email identity field may not trigger an external lookup');
+  assert.equal(await evaluate('!!document.querySelector(".dict-panel .dict-action")'), false);
   await evaluate('document.querySelector("#mc-name").value="";document.querySelector("#mc-email").value=""');
   await click('#mc-send-btn');
   try {
@@ -257,6 +264,19 @@ try {
     assert.equal(await evaluate('document.querySelector("#mc-body").innerText'), 'Surrounding test text Electroencephalographically is local');
     console.log('Live capitalized contact-editor lookup passed after consent and lowercase retry.');
   }
+  await navigate('/privacy/');
+  const policy = await evaluate(`(() => {
+    const page = document.querySelector('.privacy-page');
+    return { sections: [...page.querySelectorAll('h2,h3')].map(node => node.textContent),
+      email: [...page.querySelectorAll('a[href^="mailto:"]')].map(link => link.href), text: page.innerText };
+  })()`);
+  assert.ok(policy.sections.includes('3. Dictionary') && policy.sections.includes('Local Lookups') && policy.sections.includes('External Lookups'));
+  assert.deepEqual(policy.email, ['mailto:xensenx.dev@gmail.com', 'mailto:xensenx.dev@gmail.com']);
+  assert.match(policy.text, /Cloudflare Web Analytics/);
+  assert.match(policy.text, /session storage/);
+  assert.match(policy.text, /manual dictionary searches/i);
+  assert.match(policy.text, /your explicit consent is required/);
+  console.log('Privacy page dictionary, consent, storage and contact disclosures passed.');
   assert.deepEqual(exceptions, [], 'Browser JavaScript exceptions');
   console.log('Built-site browser smoke test passed.');
 } finally {

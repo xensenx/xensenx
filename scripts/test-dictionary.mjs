@@ -135,6 +135,35 @@ test('local requests deduplicate, cache, bound memory and recover after failure'
   await assert.rejects(readJson(json({ word: 'too large' }), 4));
 });
 
+test('a valid regular base renders while an unrelated candidate is still loading', async () => {
+  const held = Promise.withResolvers();
+  const partial = Promise.withResolvers();
+  const slow = `${String(bucketFor('brighte')).padStart(4, '0')}.json`;
+  const local = new LocalDictionary(async url => {
+    if (String(url).endsWith(slow)) await held.promise;
+    return asset(url);
+  });
+  await local.lookup('bright');
+  const updates = [];
+  const controller = new DictionaryController(state => {
+    updates.push(state);
+    if (state.pendingBases) partial.resolve(state);
+  }, local);
+  const timeout = setTimeout(held.resolve, 1500);
+  const finished = controller.select(selection('brighter'));
+  try {
+    const first = await Promise.race([partial.promise, finished.then(() => assert.fail('No definition rendered before the held candidate finished'))]);
+    assert.ok(first.matches.some(match => match.entry.headword === 'bright' && match.kind === 'regular'));
+  } finally {
+    clearTimeout(timeout);
+    held.resolve();
+    await finished;
+  }
+  assert.equal(updates.at(-1).status, 'local');
+  assert.equal(updates.at(-1).pendingBases, undefined);
+  assert.deepEqual(updates.at(-1).matches, updates.find(state => state.pendingBases).matches);
+});
+
 test('external schema, attribution, missing responses, rate limits and transient errors', async () => {
   const parsed = parseExternal(fixture);
   assert.equal(parsed.kind, 'found');

@@ -50,7 +50,7 @@ export class LocalDictionary {
     return Object.hasOwn(partition.records, key) ? { record: partition.records[key], related: partition.related } : undefined;
   }
 
-  async lookup(query: string, signal?: AbortSignal): Promise<{ matches: Match[]; incomplete: boolean }> {
+  async lookup(query: string, signal?: AbortSignal, onPartial?: (matches: Match[]) => void): Promise<{ matches: Match[]; incomplete: boolean }> {
     const variants = queryVariants(query);
     const matches = new Map<string, Match>();
     let incomplete = false;
@@ -64,6 +64,16 @@ export class LocalDictionary {
     const found = records.findIndex(Boolean);
     const selected = found >= 0 ? records[found] : undefined;
     const lookupKey = found >= 0 ? variants[found] : variants.at(-1);
+    const literal = spellingVariants(query).find(spelling => normalize(spelling) === lookupKey);
+    const rank = (match: Match) => [
+      match.kind === 'exact' && spellingVariants(match.entry.headword)[0] === literal ? 0 : 1,
+      match.entry.origin === 'custom' ? 0 : match.entry.origin === 'grammar' ? 1 : 2,
+      { exact: 0, alias: 1, explicit: 2, regular: 3, external: 4 }[match.kind],
+    ];
+    const sorted = () => [...matches.values()].sort((a, b) => {
+      const ar = rank(a), br = rank(b);
+      return ar[0] - br[0] || ar[1] - br[1] || ar[2] - br[2] || (a.entry.id < b.entry.id ? -1 : a.entry.id > b.entry.id ? 1 : 0);
+    });
     if (selected) {
       const { record, related } = selected;
       for (const entry of record.entries || []) matches.set(entry.id, { entry, kind: 'exact' });
@@ -79,24 +89,18 @@ export class LocalDictionary {
       // An unindexed spelling can still be a productive inflection. Check
       // its possible bases in parallel and keep only compatible lexical entries.
       const candidates = regularCandidates(lookupKey);
-      const resolved = await Promise.all(candidates.map(async candidate => ({ candidate, base: await safeRecord(candidate.key) })));
-      signal?.throwIfAborted();
-      for (const { candidate, base } of resolved) {
+      let remaining = candidates.length;
+      await Promise.all(candidates.map(async candidate => {
+        const base = await safeRecord(candidate.key);
+        signal?.throwIfAborted();
+        const previous = matches.size;
         for (const entry of base?.record.entries || []) {
           if (candidate.partsOfSpeech.includes(entry.partOfSpeech) && !matches.has(entry.id)) matches.set(entry.id, { entry, kind: 'regular' });
         }
-      }
+        remaining--;
+        if (remaining && matches.size > previous) onPartial?.(sorted());
+      }));
     }
-    const literal = spellingVariants(query).find(spelling => normalize(spelling) === lookupKey);
-    const rank = (match: Match) => [
-      match.kind === 'exact' && spellingVariants(match.entry.headword)[0] === literal ? 0 : 1,
-      match.entry.origin === 'custom' ? 0 : match.entry.origin === 'grammar' ? 1 : 2,
-      { exact: 0, alias: 1, explicit: 2, regular: 3, external: 4 }[match.kind],
-    ];
-    const sorted = [...matches.values()].sort((a, b) => {
-      const ar = rank(a), br = rank(b);
-      return ar[0] - br[0] || ar[1] - br[1] || ar[2] - br[2] || (a.entry.id < b.entry.id ? -1 : a.entry.id > b.entry.id ? 1 : 0);
-    });
-    return { matches: sorted, incomplete };
+    return { matches: sorted(), incomplete };
   }
 }

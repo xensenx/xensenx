@@ -8,6 +8,7 @@ export type PanelState = {
   status: 'closed' | 'ready' | 'local-loading' | 'local' | 'consent' | 'external-loading' | 'external' | 'empty' | 'local-error' | 'external-error' | 'rate-limit';
   query: string;
   matches?: Match[];
+  pendingBases?: boolean;
   incomplete?: boolean;
   externalQuery?: string;
   sourceUrl?: string;
@@ -73,7 +74,9 @@ export class DictionaryController {
     this.abort = new AbortController();
     this.publish({ status: 'local-loading', query });
     try {
-      const result = await this.local.lookup(query, this.abort.signal);
+      const result = await this.local.lookup(query, this.abort.signal, matches => {
+        if (generation === this.generation) this.publish({ status: 'local', query, matches, pendingBases: true });
+      });
       if (generation !== this.generation) return;
       if (result.matches.length) {
         this.publish({ status: 'local', query, matches: result.matches, incomplete: result.incomplete });
