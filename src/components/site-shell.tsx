@@ -43,74 +43,6 @@ function updateWorkTabIndicator(root: HTMLElement) {
   }
 }
 
-export const SiteHeader = component$((props: { active: string; dictionaryRequest: Signal<number> }) => (
-  <>
-    <header class="site-header">
-      <div class="site-nav-wrap">
-        <details class="site-brand-dropdown">
-          <summary class="site-brand-trigger" aria-label="Open xensenx menu">
-            <span>xensenx</span><span class="site-brand-caret" aria-hidden="true">▾</span>
-          </summary>
-          <nav class="site-brand-menu" aria-label="Site menu">
-            <a class="site-brand-menu-item" href="/about-site/">about site</a>
-            <a class="site-brand-menu-item" href="/privacy/">privacy policy</a>
-            <a class="site-brand-menu-item" href="/sitemap/">sitemap</a>
-            <button class="site-brand-menu-item" type="button" data-dictionary-open aria-controls="dictionary-panel" onClick$={(_, button) => {
-              const menu = button.closest('details');
-              if (menu) menu.open = false;
-              props.dictionaryRequest.value++;
-            }}>dictionary</button>
-          </nav>
-        </details>
-        <nav class="site-nav" aria-label="Main navigation">
-          <a href="/" aria-current={props.active === 'home' ? 'page' : undefined}>mind</a>
-          <a href="/posts/" aria-current={props.active === 'posts' ? 'page' : undefined}>posts</a>
-          <a href="/work/" aria-current={props.active === 'work' ? 'page' : undefined}>work</a>
-          <a href="/contact/" aria-current={props.active === 'contact' ? 'page' : undefined}>contact</a>
-        </nav>
-      </div>
-    </header>
-    <details class="mobile-nav-dropdown" onKeyDown$={(event) => {
-      const menu = (event.target as HTMLElement).closest<HTMLDetailsElement>('.mobile-nav-dropdown');
-      if (!menu) return;
-      if (event.key === 'Escape') {
-        menu.open = false;
-        menu.querySelector('summary')?.focus();
-      }
-      if (menu.open && event.key === 'Tab') {
-        const focusable = [...menu.querySelectorAll<HTMLElement>('.mobile-nav-trigger, .mobile-nav-link')];
-        const first = focusable[0];
-        const last = focusable[focusable.length - 1];
-        if (event.shiftKey && document.activeElement === first) {
-          event.preventDefault();
-          last?.focus();
-        } else if (!event.shiftKey && document.activeElement === last) {
-          event.preventDefault();
-          first?.focus();
-        }
-      }
-    }}>
-      <summary class="mobile-nav-trigger" aria-label="Toggle main navigation" aria-controls="mobile-page-nav">
-        <span class="mobile-nav-bars" aria-hidden="true"><i></i><i></i><i></i></span>
-      </summary>
-      <button class="mobile-nav-scrim" type="button" aria-label="Close navigation" onClick$={(event) => {
-        const menu = (event.target as HTMLElement).closest<HTMLDetailsElement>('.mobile-nav-dropdown');
-        if (menu) {
-          menu.open = false;
-          menu.querySelector('summary')?.focus();
-        }
-      }} />
-      <nav id="mobile-page-nav" class="mobile-nav-panel" aria-label="Mobile navigation">
-        <div class="mobile-nav-heading"><span class="eyebrow">navigate</span></div>
-        <a class="mobile-nav-link" href="/" aria-current={props.active === 'home' ? 'page' : undefined}>mind</a>
-        <a class="mobile-nav-link" href="/posts/" aria-current={props.active === 'posts' ? 'page' : undefined}>posts</a>
-        <a class="mobile-nav-link" href="/work/" aria-current={props.active === 'work' ? 'page' : undefined}>work</a>
-        <a class="mobile-nav-link" href="/contact/" aria-current={props.active === 'contact' ? 'page' : undefined}>contact</a>
-      </nav>
-    </details>
-  </>
-));
-
 export const SiteFooter = component$(() => (
   <footer class="site-footer">
     <div class="footer-inner">
@@ -163,7 +95,6 @@ export const PageView = component$((props: { path: string; missing?: boolean }) 
   const dialogKind = useSignal<DialogKind>();
   const emailCopied = useSignal(false);
   const pageRoot = useSignal<HTMLElement>();
-  const dictionaryRequest = useSignal(0);
   const postCategory = useSignal('all');
   useVisibleTask$(({ track, cleanup }) => {
     const path = track(() => props.path);
@@ -184,36 +115,27 @@ export const PageView = component$((props: { path: string; missing?: boolean }) 
 
   if (props.missing) {
     return (
-      <div class="site-shell" data-site-path={props.path}>
-        <SiteHeader active="" dictionaryRequest={dictionaryRequest} />
+      <div class="site-page" data-site-path={props.path}>
         <a class="page-back-button" href="/" data-site-back>← back</a>
         <main class="page-not-found" ref={pageRoot} data-navigation-content tabIndex={-1}><p class="eyebrow">404</p><h1>That page isn’t here.</h1><a class="button button-primary" href="/">Return home</a></main>
         <SiteFooter />
-        <DictionaryPanel pageRoot={pageRoot} path={props.path} openRequest={dictionaryRequest} />
+        <DictionaryPanel pageRoot={pageRoot} path={props.path} />
       </div>
     );
   }
 
   const route = props.path.replace(/^\/+|\/+$/g, '');
-  const active = route.split('/')[0] || 'home';
-  const isArticle = route.startsWith('posts/') || route.startsWith('research/');
+  const isPost = route.startsWith('posts/');
+  const isArticle = isPost || route.startsWith('research/');
   const showBackButton = route !== '' && !['posts', 'work', 'contact'].includes(route);
 
   return (
     <div
-      class="site-shell"
+      class="site-page"
       data-site-path={props.path}
-      onClick$={(event) => {
-        const target = event.target;
-        if (target instanceof Element && !target.closest('.site-brand-dropdown, a[href]')) {
-          document.querySelector<HTMLDetailsElement>('.site-brand-dropdown[open]')?.removeAttribute('open');
-        }
-      }}
       onKeyDown$={(event) => {
         if (event.key === 'Escape') {
           dialogKind.value = undefined;
-          const menu = document.querySelector<HTMLDetailsElement>('.site-brand-dropdown');
-          if (menu) menu.open = false;
         }
         if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
           const form = (event.target as HTMLElement).closest<HTMLFormElement>('#contact-form');
@@ -221,7 +143,6 @@ export const PageView = component$((props: { path: string; missing?: boolean }) 
         }
       }}
     >
-      <SiteHeader active={active} dictionaryRequest={dictionaryRequest} />
       <div
         class="interaction-layer"
         onInput$={(event) => {
@@ -384,12 +305,12 @@ export const PageView = component$((props: { path: string; missing?: boolean }) 
         }}
       >
         <div class={isArticle ? 'page-content page-content-article' : 'page-content'} ref={pageRoot} data-navigation-content tabIndex={-1}>
-          {showBackButton && <a class="page-back-button" href={isArticle ? (active === 'posts' ? '/posts/' : '/work/') : '/'} data-site-back>← back</a>}
+          {showBackButton && <a class="page-back-button" href={isPost ? '/posts/' : isArticle ? '/work/' : '/'} data-site-back>← back</a>}
           <Slot />
         </div>
         <SiteFooter />
         <ContactDialog kind={dialogKind} copied={emailCopied} />
-        <DictionaryPanel pageRoot={pageRoot} path={props.path} openRequest={dictionaryRequest} />
+        <DictionaryPanel pageRoot={pageRoot} path={props.path} />
       </div>
     </div>
   );

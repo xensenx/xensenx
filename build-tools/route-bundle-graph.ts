@@ -2,6 +2,11 @@ import type { BundleGraphAdder, QwikVitePlugin } from '@builder.io/qwik/optimize
 import type { Plugin } from 'vite';
 
 const pageBundle = /^src\/routes\/(.*?)index\.tsx(?:_[^/]+\.js)?$/;
+const sharedComponents = new Set([
+  'components/site-header.tsx',
+  'components/site-shell.tsx',
+  'components/dictionary-panel.tsx',
+]);
 
 // Only route entry and render modules are on the critical path. The optimizer
 // still schedules event handlers, animations and dictionary work separately.
@@ -9,7 +14,7 @@ const routeBundles: BundleGraphAdder = (manifest) => {
   const graph: ReturnType<BundleGraphAdder> = {};
   const shared = Object.entries(manifest.symbols)
     .filter(([, symbol]) => symbol.ctxName === 'component$' &&
-      ['components/site-shell.tsx', 'components/dictionary-panel.tsx'].includes(symbol.origin.replaceAll('\\', '/')))
+      sharedComponents.has(symbol.origin.replaceAll('\\', '/')))
     .map(([symbol]) => manifest.mapping[symbol]);
   for (const [filename, bundle] of Object.entries(manifest.bundles)) {
     const match = bundle.origins?.map(origin => pageBundle.exec(origin.replaceAll('\\', '/'))).find(Boolean);

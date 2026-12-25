@@ -30,6 +30,12 @@ function canGoBack() {
   return new URL(document.referrer).origin === location.origin;
 }
 
+function dismissMenu(menu: HTMLDetailsElement | null, restoreFocus = false) {
+  if (!menu?.open) return;
+  menu.open = false;
+  if (restoreFocus) menu.querySelector('summary')?.focus({ preventScroll: true });
+}
+
 export const SiteNavigation = component$(() => {
   const navigate = useNavigate();
 
@@ -39,8 +45,10 @@ export const SiteNavigation = component$(() => {
     const listeners = new AbortController();
     const options = { signal: listeners.signal };
     const connection = (navigator as Navigator & { connection?: Connection }).connection;
+    const brandMenu = document.querySelector<HTMLDetailsElement>('.site-brand-dropdown');
+    const mobileMenu = document.querySelector<HTMLDetailsElement>('.mobile-nav-dropdown');
+    const mobileViewport = matchMedia('(max-width: 760px)');
     let pending: { anchor: HTMLAnchorElement; href: string } | undefined;
-    let transition: ViewTransition | undefined;
     let preparation: ReturnType<typeof setTimeout> | undefined;
     let preparing = false;
     let routerReady = false;
@@ -55,11 +63,12 @@ export const SiteNavigation = component$(() => {
       pending?.anchor.removeAttribute('data-navigation-pending');
       pending = undefined;
     };
-    const onTransition = (event: Event) => {
-      const current = (event as CustomEvent<ViewTransition>).detail;
-      transition = current;
-      const clear = () => { if (transition === current) transition = undefined; };
-      void current.finished.then(clear, clear);
+    const dismissMenus = () => {
+      dismissMenu(brandMenu);
+      dismissMenu(mobileMenu);
+    };
+    const dismissOutsideBrand = (event: Event) => {
+      if (event.target instanceof Node && !brandMenu?.contains(event.target)) dismissMenu(brandMenu);
     };
     const onFailure = (event: Event) => {
       const { url: href, native, type } = (event as FailedNavigation).detail;
@@ -74,12 +83,36 @@ export const SiteNavigation = component$(() => {
       clearPending();
     };
     const onPop = () => {
-      transition?.skipTransition();
+      dismissMenu(brandMenu, brandMenu?.contains(document.activeElement));
+      dismissMenu(mobileMenu, mobileMenu?.contains(document.activeElement));
       cancelPreparation();
       clearPending();
       status.textContent = '';
     };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      if (event.key === 'Escape') {
+        dismissMenu(brandMenu, true);
+        dismissMenu(mobileMenu, true);
+      }
+      if (event.key !== 'Tab' || !mobileMenu?.open) return;
+      const first = mobileMenu.querySelector<HTMLElement>('summary');
+      const links = mobileMenu.querySelectorAll<HTMLElement>('.mobile-nav-link');
+      const last = links[links.length - 1];
+      if (event.shiftKey && event.target === first && last) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && event.target === last && first) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
     const onClick = (event: MouseEvent) => {
+      dismissOutsideBrand(event);
+      if (event.target instanceof Element && event.target.closest('.mobile-nav-scrim')) {
+        dismissMenu(mobileMenu, true);
+        return;
+      }
       if (!routerReady || event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
       const link = pageLink(event.target);
       if (!link) return;
@@ -93,17 +126,12 @@ export const SiteNavigation = component$(() => {
       if (samePage(url) && !pending) {
         if (!url.hash && !url.href.endsWith('#') && url.href === location.href) {
           event.preventDefault();
-          const menu = anchor.closest<HTMLDetailsElement>('details');
-          if (menu) {
-            menu.open = false;
-            menu.querySelector<HTMLElement>('summary')?.focus({ preventScroll: true });
-          }
+          dismissMenu(anchor.closest<HTMLDetailsElement>('details'), true);
         }
         return;
       }
       event.preventDefault();
       if (pending?.href === url.href) return;
-      transition?.skipTransition();
       clearPending();
       status.textContent = '';
       anchor.setAttribute('data-navigation-pending', '');
@@ -118,8 +146,7 @@ export const SiteNavigation = component$(() => {
         const normalize = (pathname: string) => pathname.replace(/\/$/, '');
         if (normalize(actual.pathname) !== normalize(url.pathname) || actual.search !== url.search) return;
         const menu = anchor.closest<HTMLDetailsElement>('details');
-        if (menu) menu.open = false;
-        document.querySelector<HTMLDetailsElement>('.site-brand-dropdown[open]')?.removeAttribute('open');
+        dismissMenus();
         if (event.detail === 0 || !anchor.isConnected || menu) {
           const fragment = actual.hash.slice(1);
           let target: HTMLElement | null = null;
@@ -156,14 +183,16 @@ export const SiteNavigation = component$(() => {
     };
 
     document.addEventListener('click', onClick, options);
+    document.addEventListener('keydown', onKeyDown, options);
+    document.addEventListener('focusin', dismissOutsideBrand, options);
     document.addEventListener('focusin', prepare, options);
     document.addEventListener('focusout', cancelPreparation, options);
     document.addEventListener('pointerover', prepare, options);
     document.addEventListener('pointerout', stopPreparation, options);
     document.addEventListener('visibilitychange', cancelPreparation, options);
-    document.addEventListener('qviewTransition', onTransition, options);
     document.addEventListener('xsn-navigation-failed', onFailure, options);
     window.addEventListener('popstate', onPop, options);
+    mobileViewport.addEventListener('change', dismissMenus, options);
     cleanup(() => {
       listeners.abort();
       cancelPreparation();
