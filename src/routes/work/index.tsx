@@ -1,11 +1,15 @@
 import { component$ } from '@builder.io/qwik';
 import { PageView } from '../../components/site-shell';
+import { SolarExplorerEntry } from '../../components/solar-explorer';
 import { sitePageHead } from '../../content/site-page-head';
 
 export default component$(() => (
   <PageView path="/work/">
     <main class="work-page">
       <h1 class="work-page-title">Work</h1>
+      <div class="work-explorer-entry">
+        <SolarExplorerEntry />
+      </div>
       <div class="work-tabs" role="tablist" aria-label="Work categories">
         <button id="tab-btn-projects" class="work-tab active" data-tab="projects" role="tab" aria-selected="true" aria-controls="tab-projects">Projects</button>
         <button id="tab-btn-research" class="work-tab" data-tab="research" role="tab" aria-selected="false" aria-controls="tab-research">Research</button>
