@@ -16,9 +16,12 @@ const SolarExplorerDialog = component$(({ open }: { open: Signal<boolean> }) => 
       abort.abort();
       open.value = false;
     };
+    const onCancel = () => abort.abort();
     element.addEventListener('close', onClose);
+    element.addEventListener('cancel', onCancel);
     cleanup(() => {
       element.removeEventListener('close', onClose);
+      element.removeEventListener('cancel', onCancel);
       abort.abort();
       destroy?.();
       if (element.open) element.close();
@@ -29,7 +32,7 @@ const SolarExplorerDialog = component$(({ open }: { open: Signal<boolean> }) => 
       if (abort.signal.aborted || !element.isConnected || !element.open) return;
       destroy = mountSolarExplorer(element, abort.signal);
     }).catch(error => {
-      if (abort.signal.aborted) return;
+      if (abort.signal.aborted || !element.isConnected || !element.open) return;
       const status = element.querySelector<HTMLElement>('[data-solar-status]');
       if (status) {
         status.hidden = false;
@@ -41,12 +44,15 @@ const SolarExplorerDialog = component$(({ open }: { open: Signal<boolean> }) => 
 
   return (
     <dialog ref={dialog} class="solar-explorer-dialog" aria-label="Solar system explorer" data-dictionary-private>
-      <canvas id="solar-canvas" aria-label="Interactive solar system. Use the celestial body buttons to explore."></canvas>
+      <canvas id="solar-canvas" tabIndex={0} aria-label="Interactive solar system. Drag to orbit, scroll to zoom, or use arrow keys to move. Use the celestial body buttons to focus."></canvas>
       <div class="solar-explorer-header">
         <button type="button" class="solar-action" data-solar-system hidden aria-label="Return to full solar system view">← System</button>
         <span class="solar-explorer-title" data-solar-title aria-live="polite"></span>
       </div>
-      <button type="button" class="solar-action solar-explorer-close" data-solar-close onClick$={() => { open.value = false; }}>← Work</button>
+      <button type="button" class="solar-action solar-explorer-close" data-solar-close autofocus onClick$={(_, button) => {
+        button.closest('dialog')?.close();
+        open.value = false;
+      }}>← Work</button>
       <p class="solar-explorer-status" data-solar-status role="status">Loading solar system…</p>
       <nav class="solar-body-nav" data-solar-bodies aria-label="Celestial bodies"></nav>
       {import.meta.env.DEV && <div data-solar-dev />}

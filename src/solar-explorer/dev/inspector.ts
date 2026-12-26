@@ -58,7 +58,6 @@ export function mountDevInspector(root: HTMLElement, solar: SolarSystemControlle
   const devNavInertia = el<HTMLInputElement>('dev-nav-inertia');
   const devNavInertiaVal = el('dev-nav-inertia-val');
   const devNavGizmos = el<HTMLInputElement>('dev-nav-gizmos');
-  const devExpFree = el<HTMLInputElement>('dev-exp-free');
 
   const devLightSun = el<HTMLInputElement>('dev-light-sun');
   const devLightSunVal = el('dev-light-sun-val');
@@ -359,7 +358,6 @@ export function mountDevInspector(root: HTMLElement, solar: SolarSystemControlle
     if (devNavInertia) devNavInertia.value = String(nIn);
     if (devNavInertiaVal) devNavInertiaVal.textContent = nIn.toFixed(2);
     if (devNavGizmos) devNavGizmos.checked = Boolean(ov.showNavGizmos);
-    if (devExpFree) devExpFree.checked = Boolean(ov.experimentalFreeCamera);
 
     const sunI = ov.lighting?.sunIntensity ?? config.lighting.sunIntensity;
     const amb = ov.lighting?.nightAmbient ?? config.lighting.nightAmbient;
@@ -442,7 +440,7 @@ export function mountDevInspector(root: HTMLElement, solar: SolarSystemControlle
     if (devHourOffset) devHourOffset.value = String(hours);
     if (devHourOffsetVal) devHourOffsetVal.textContent = `${hours.toFixed(1)}h`;
 
-    if (snap.focusedBodyId) selectedDevBodyId = snap.focusedBodyId;
+    if (snap.selectedBodyId) selectedDevBodyId = snap.selectedBodyId;
     if (devSelectBody) devSelectBody.value = selectedDevBodyId;
     if (devAxisVis) devAxisVis.checked = Boolean(ov.showAxisIndicator);
 
@@ -812,9 +810,6 @@ export function mountDevInspector(root: HTMLElement, solar: SolarSystemControlle
   }
 
   // Event bindings
-  devExpFree?.addEventListener('change', () =>
-    patchOverrides((ov) => { ov.experimentalFreeCamera = devExpFree.checked; }),
-  );
   devRotSens?.addEventListener('input', () =>
     patchOverrides((ov) => { ov.rotationSensitivity = Number(devRotSens.value); }),
   );

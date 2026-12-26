@@ -38,7 +38,8 @@ export function mountSolarExplorer(dialog: HTMLDialogElement, signal: AbortSigna
   let controller: SolarSystemController | undefined;
   let inspector: Inspector | undefined;
   let disposed = false;
-  let failed = false;
+  let selectedId: string | null | undefined;
+  const isActive = () => !disposed && !signal.aborted && dialog.isConnected && dialog.open;
   const buttons = config.bodies.map(body => {
     const button = document.createElement('button');
     button.type = 'button';
@@ -52,17 +53,21 @@ export function mountSolarExplorer(dialog: HTMLDialogElement, signal: AbortSigna
   });
 
   function sync(snapshot: SolarSystemStateSnapshot) {
-    if (disposed || signal.aborted) return;
-    const selected = config.bodies.find(body => body.id === snapshot.selectedBodyId);
-    title.textContent = selected?.name ?? '';
-    const nearOverview = snapshot.camera.distanceFromOrigin >= 95 && snapshot.camera.distanceFromOrigin <= 210;
-    system.hidden = !selected && nearOverview;
-    for (const button of buttons) button.setAttribute('aria-current', String(button.dataset.bodyId === snapshot.selectedBodyId));
-    if (controller && !failed) {
-      status.hidden = snapshot.loadingCount === 0;
-      if (!status.hidden) status.textContent = 'Loading planetary geography…';
-      dialog.dataset.solarReady = String(snapshot.loadingCount === 0);
+    if (!isActive()) return;
+    if (selectedId !== snapshot.selectedBodyId) {
+      selectedId = snapshot.selectedBodyId;
+      title.textContent = config.bodies.find(body => body.id === selectedId)?.name ?? '';
+      for (const button of buttons) button.setAttribute('aria-current', String(button.dataset.bodyId === selectedId));
     }
+    if (system.hidden !== snapshot.atOverview) system.hidden = snapshot.atOverview;
+    const failedNames = snapshot.failedBodyIds.map(id => config.bodies.find(body => body.id === id)?.name ?? id);
+    const message = snapshot.failedBodyIds.length > 0
+      ? `Could not load geography for ${failedNames.join(', ')}. Select the affected body to retry, or reload Work.`
+      : snapshot.loadingCount > 0 ? 'Loading planetary geography…' : '';
+    if (status.textContent !== message) status.textContent = message;
+    if (status.hidden !== !message) status.hidden = !message;
+    const ready = String(!message);
+    if (dialog.dataset.solarReady !== ready) dialog.dataset.solarReady = ready;
     inspector?.sync(snapshot);
   }
 
@@ -82,7 +87,7 @@ export function mountSolarExplorer(dialog: HTMLDialogElement, signal: AbortSigna
   }
 
   signal.addEventListener('abort', dispose, { once: true });
-  if (signal.aborted) {
+  if (!isActive()) {
     dispose();
     return dispose;
   }
@@ -92,39 +97,32 @@ export function mountSolarExplorer(dialog: HTMLDialogElement, signal: AbortSigna
       config,
       initialOverrides,
       onStateChange: sync,
-      async loadPlanetWorld(body) {
-        if (signal.aborted) throw new DOMException('Explorer closed', 'AbortError');
-        try {
-          const loader = worldLoaders[body.id];
-          if (!loader) throw new Error('Missing geography for '+body.id);
-          const module = await loader();
-          if (signal.aborted) throw new DOMException('Explorer closed', 'AbortError');
-          return module.WORLD_DATA;
-        } catch (error) {
-          if (!disposed && !signal.aborted) {
-            failed = true;
-            status.hidden = false;
-            status.textContent = 'A planetary map could not load. Close and reopen the explorer to retry.';
-          }
-          throw error;
-        }
+      async loadPlanetWorld(body, loadSignal) {
+        loadSignal.throwIfAborted();
+        if (!isActive()) throw new DOMException('Explorer closed', 'AbortError');
+        const loader = worldLoaders[body.id];
+        if (!loader) throw new Error(`Missing geography for ${body.id}`);
+        const module = await loader();
+        loadSignal.throwIfAborted();
+        if (!isActive()) throw new DOMException('Explorer closed', 'AbortError');
+        return module.WORLD_DATA;
       },
     });
-    sync(controller.getState());
     system.addEventListener('click', () => controller?.fitSystem(), { signal: listeners.signal });
     dialog.addEventListener('keydown', event => {
-      if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement || event.target instanceof HTMLTextAreaElement) return;
+      if (event.repeat || event.ctrlKey || event.altKey || event.metaKey ||
+          (event.target instanceof HTMLElement && (event.target.isContentEditable || event.target.matches('input, select, textarea')))) return;
       if (event.key === 'r' || event.key === 'R') controller?.fitSystem();
     }, { signal: listeners.signal });
     if (import.meta.env.DEV) {
       const host = dialog.querySelector<HTMLElement>('[data-solar-dev]')!;
       void import('./dev/inspector').then(({ mountDevInspector }) => {
-        if (!disposed && !signal.aborted && controller) {
+        if (isActive() && controller) {
           inspector = mountDevInspector(host, controller);
           inspector.sync(controller.getState());
         }
       }).catch(error => {
-        if (!disposed && !signal.aborted) console.error('Solar inspector initialization failed', error);
+        if (isActive()) console.error('Solar inspector initialization failed', error);
       });
     }
   } catch (error) {

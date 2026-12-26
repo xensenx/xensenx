@@ -12,6 +12,7 @@ import {
   DEG_TO_RAD,
   lenVec3,
   normalizeVec3,
+  subVec3,
   quatFromSpherical,
   quatLookAt,
   rotateVecByQuat,
@@ -49,18 +50,45 @@ interface PointerSample {
   y: number;
 }
 
-/**
- * Mounts the Hybrid Spatial Camera xensenx Solar System onto a single `<canvas>`.
- *
- * Combines the intuitive feel of an orbit-based globe/system viewer with the
- * spatial freedom of an independent pointer-directed camera — with zero mode switching:
- *  - Left-drag / 1-finger drag: orbit smoothly around the current `pivot` (Sun initially,
- *    focused planet/star after guided travel, translated anchor after panning).
- *  - Right/Middle/Shift+drag / 2-finger drag: pan camera AND pivot together in screen plane.
- *  - Wheel / Trackpad / Pinch midpoint: ALWAYS travel along the pointer ray, completely
- *    independent of the current rotation pivot or selected body!
- *  - Changing pivot NEVER moves the camera.
- */
+type Gesture =
+  | { kind: 'idle' }
+  | {
+      kind: 'single';
+      id: number;
+      mode: 'orbit' | 'pan';
+      origin: PointerSample;
+      last: PointerSample;
+      time: number;
+      dragged: boolean;
+      tap: boolean;
+      inertia: boolean;
+      yaw: number;
+      pitch: number;
+    }
+  | {
+      kind: 'pinch';
+      ids: readonly [number, number];
+      origin: PointerSample;
+      midpoint: PointerSample;
+      distance: number;
+      depth?: number;
+    };
+
+type Transition = { kind: 'focus'; bodyId: string; track: boolean } | { kind: 'overview' };
+const FLIGHT_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
+
+function createRenderers(seed: number) {
+  const star = new StarRenderer(seed);
+  const light = new PlanetLightingShader();
+  const surface = new PlanetSurfaceRenderer(seed);
+  return {
+    star, light, surface,
+    sky: new SphericalStarfield(seed, 2400),
+    scene: new SceneRenderer(star, light, surface),
+  };
+}
+
+/** Mounts the Canvas 2D explorer. The caller owns the main canvas backing store. */
 export function createSolarSystem(
   canvas: HTMLCanvasElement,
   options: SolarSystemOptions = {},
@@ -73,12 +101,11 @@ export function createSolarSystem(
   const config: SolarSystemConfig = options.config ?? DEFAULT_SOLAR_CONFIG;
   const maxDpr = options.maxDpr ?? 2;
   const respectReducedMotion = options.respectReducedMotion ?? true;
+  let onStateChange = options.onStateChange;
+  let onBodySelect = options.onBodySelect;
+  let worldLoader = options.loadPlanetWorld;
 
-  const starfield = new SphericalStarfield(config.seed, 2400);
-  const starRenderer = new StarRenderer(config.seed);
-  const lightingShader = new PlanetLightingShader();
-  const surfaceRenderer = new PlanetSurfaceRenderer(config.seed);
-  const sceneRenderer = new SceneRenderer(starRenderer, lightingShader, surfaceRenderer);
+  let renderers: ReturnType<typeof createRenderers> | null = createRenderers(config.seed);
 
   const initQuat = quatFromSpherical(
     config.defaultCamera.azimuthDeg * DEG_TO_RAD,
@@ -101,7 +128,12 @@ export function createSolarSystem(
   );
 
   const lodCache = new Map<string, PlanetLodSet>();
-  const pendingLoads = new Map<string, Promise<PlanetLodSet>>();
+  const pendingLoads = new Set<string>();
+  const failedLoads = new Set<string>();
+  const lifetime = new AbortController();
+  const signal = lifetime.signal;
+  const initialTouchAction = canvas.style.touchAction;
+  const initialCursor = canvas.style.cursor;
 
   let overrides: SolarTuningOverrides = cloneOverrides(options.initialOverrides);
   let selectedBodyId: string | null = null;
@@ -109,7 +141,9 @@ export function createSolarSystem(
   let pivotSource: PivotSource = 'system';
   let hoveredBodyId: string | null = null;
   let lastStates: CelestialBodyState[] = [];
-  let lastTrackedPos: Vec3 | null = null;
+  let focusedBodyId: string | null = null;
+  let transition: Transition | null = null;
+  let atOverview = true;
 
   let cssWidth = 0;
   let cssHeight = 0;
@@ -122,26 +156,11 @@ export function createSolarSystem(
   let isHidden = typeof document !== 'undefined' ? document.hidden : false;
   let syncTimerId: ReturnType<typeof setInterval> | null = null;
 
-  // Optional keyboard free-flight keys
   const keysDown = new Set<string>();
-
-  // Pointer / touch gesture state
+  let flightBoost = false;
   const pointers = new Map<number, PointerSample>();
-  let activePointerId: number | null = null;
-  let dragMode: 'orbit' | 'pan' = 'orbit';
-  let ptrDownX = 0;
-  let ptrDownY = 0;
-  let ptrLastX = 0;
-  let ptrLastY = 0;
-  let ptrLastTimeMs = 0;
-  let ptrDragged = false;
-  let velYaw = 0;
-  let velPitch = 0;
-
-  let pinchActive = false;
-  let pinchDist = 0;
-  let pinchMidX = 0;
-  let pinchMidY = 0;
+  let gesture: Gesture = { kind: 'idle' };
+  let lastEmptyTap: { point: PointerSample; time: number } | null = null;
 
   const getBodyConfig = (id: string | null): CelestialBodyConfig | null =>
     id ? (config.bodies.find((b) => b.id === id) ?? null) : null;
@@ -184,103 +203,90 @@ export function createSolarSystem(
     return 1 + (damped - 1) * adapt;
   };
 
-  const isExperimentalFree = (): boolean => Boolean(overrides.experimentalFreeCamera);
-
-  /** Target-centered genuine world-space spatial zoom along the camera-to-pivot axis. */
-  const zoomTowardPivot = (deltaScroll: number): void => {
-    camera.stopTravel();
-    camera.stopInertia();
-    const dx = camera.position.x - camera.pivot.x;
-    const dy = camera.position.y - camera.pivot.y;
-    const dz = camera.position.z - camera.pivot.z;
-    const curDist = Math.max(0.25, Math.hypot(dx, dy, dz));
-    const clampedDelta = clamp(deltaScroll, -320, 320);
-    const factor = Math.exp(clampedDelta * 0.00145 * getZoomSens());
-
-    const activeBody = trackedBodyId ? getBodyState(trackedBodyId) : null;
-    const minDist = activeBody
-      ? activeBody.relativeRadius * (activeBody.kind === 'star' ? 1.48 : 1.38)
-      : Math.max(3.6, (lastStates[0]?.relativeRadius ?? 2.8) * 1.48);
-    const maxDist = activeBody
-      ? Math.max(180, activeBody.relativeRadius * 240)
-      : 420;
-
-    const nextDist = clamp(curDist * factor, minDist, maxDist);
-    const inv = 1 / curDist;
-    camera.position = {
-      x: camera.pivot.x + dx * inv * nextDist,
-      y: camera.pivot.y + dy * inv * nextDist,
-      z: camera.pivot.z + dz * inv * nextDist,
-    };
-    camera.enforceClearance(lastStates);
-  };
-
-  /**
-   * Silently updates the rotation pivot when the camera travels far away from a tracked body
-   * (only used in experimental free camera mode; target-based mode keeps the target stable!).
-   */
-  const releaseDistantPivotIfNeeded = (): void => {
-    if (!isExperimentalFree() || !trackedBodyId) return;
-    const st = getBodyState(trackedBodyId);
-    if (!st) return;
-    const d = Math.hypot(
-      camera.position.x - st.orbitalPosition.x,
-      camera.position.y - st.orbitalPosition.y,
-      camera.position.z - st.orbitalPosition.z,
-    );
-    const releaseDist = Math.max(22, st.relativeRadius * 16);
-    if (d > releaseDist) {
-      trackedBodyId = null;
-      lastTrackedPos = null;
-      pivotSource = 'system';
-      // Gently hand pivot back to system center (does NOT move camera position or orientation!).
-      camera.pivot = { x: 0, y: 0, z: 0 };
-    }
-  };
-
-  const emitState = (): void => {
-    if (!options.onStateChange) return;
+  const snapshotState = (): SolarSystemStateSnapshot => {
     const sph = sphericalFromQuat(camera.orientation);
-    const selState = getBodyState(selectedBodyId);
-    const distToSelected = selState
-      ? Math.hypot(
-          camera.position.x - selState.orbitalPosition.x,
-          camera.position.y - selState.orbitalPosition.y,
-          camera.position.z - selState.orbitalPosition.z,
-        )
-      : null;
-    const distToPivot = Math.hypot(
-      camera.position.x - camera.pivot.x,
-      camera.position.y - camera.pivot.y,
-      camera.position.z - camera.pivot.z,
-    );
-
-    options.onStateChange({
+    const selected = getBodyState(selectedBodyId);
+    return {
       navigationMode: getNavigationMode(),
       pivotSource,
       selectedBodyId,
       trackedBodyId,
-      focusedBodyId: selectedBodyId,
+      focusedBodyId,
+      transition: transition?.kind === 'focus' ? { kind: 'focus', bodyId: transition.bodyId } : transition,
+      atOverview,
       hoveredBodyId,
       isTraveling: camera.isTraveling,
-      distanceToSelected: distToSelected,
-      distanceToPivot: distToPivot,
+      distanceToSelected: selected ? lenVec3(subVec3(camera.position, selected.orbitalPosition)) : null,
+      distanceToPivot: lenVec3(subVec3(camera.position, camera.pivot)),
       timestampUtcMs: getEffectiveTimestamp(),
       isSimulatedTime: overrides.simulatedUtcMs != null,
       camera: {
         position: { ...camera.position },
         pivot: { ...camera.pivot },
-        distanceFromOrigin: Math.hypot(camera.position.x, camera.position.y, camera.position.z),
+        distanceFromOrigin: lenVec3(camera.position),
         fovDeg: camera.fovDeg,
         azimuthDeg: sph.azimuthDeg,
         elevationDeg: sph.elevationDeg,
       },
       lastFrameMs: lastRenderCostMs,
       pointerDiag: camera.lastPointerDiag,
-      surfaceDiag: surfaceRenderer.lastDiag,
+      surfaceDiag: renderers?.surface.lastDiag ?? null,
       bodies: lastStates,
       loadingCount: pendingLoads.size,
-    });
+      failedBodyIds: [...failedLoads],
+    };
+  };
+
+  const emitState = (): void => {
+    if (!destroyed && onStateChange) onStateChange(snapshotState());
+  };
+
+  const detachTracking = (): void => {
+    trackedBodyId = null;
+    pivotSource = 'free';
+  };
+
+  const interruptMotion = (): boolean => {
+    camera.stopInertia();
+    if (!transition) return false;
+    camera.stopTravel();
+    transition = null;
+    detachTracking();
+    return true;
+  };
+
+  const explore = (free: boolean): boolean => {
+    const changed = interruptMotion() || atOverview || (free && pivotSource !== 'free');
+    atOverview = false;
+    if (free) detachTracking();
+    if (trackedBodyId || focusedBodyId === null) return changed;
+    focusedBodyId = null;
+    return true;
+  };
+
+  const finishTravel = (): void => {
+    const completed = transition;
+    transition = null;
+    if (!completed || !camera.didArrive) {
+      detachTracking();
+    } else if (completed.kind === 'overview') {
+      atOverview = true;
+      pivotSource = 'system';
+    } else {
+      focusedBodyId = completed.bodyId;
+      trackedBodyId = completed.track ? completed.bodyId : null;
+      pivotSource = completed.track ? 'tracked' : 'free';
+    }
+  };
+
+  const updateBodies = (rebase = false): void => {
+    const previous = rebase ? [] : lastStates;
+    lastStates = computeSystemState(config, getEffectiveTimestamp(), overrides);
+    const tracked = getBodyState(trackedBodyId);
+    const previousTracked = tracked && previous.find(body => body.id === tracked.id);
+    const carry = tracked && previousTracked ? subVec3(tracked.orbitalPosition, previousTracked.orbitalPosition) : undefined;
+    camera.syncClearance(previous, lastStates, carry);
+    if (tracked) camera.pivot = tracked.orbitalPosition;
   };
 
   const scheduleFrame = (): void => {
@@ -288,50 +294,39 @@ export function createSolarSystem(
     rafId = requestAnimationFrame(tick);
   };
 
-  const loadPlanet = (body: CelestialBodyConfig): Promise<PlanetLodSet> => {
-    const cached = lodCache.get(body.id);
-    if (cached) return Promise.resolve(cached);
-    const inflight = pendingLoads.get(body.id);
-    if (inflight) return inflight;
+  async function loadWorld(body: CelestialBodyConfig): Promise<WorldData> {
+    signal.throwIfAborted();
+    if (worldLoader) return worldLoader(body, signal);
+    if (!body.datasetModulePath) throw new Error(`Missing datasetModulePath for ${body.id}`);
+    const rel = body.datasetModulePath.startsWith('./') ? `../${body.datasetModulePath.slice(2)}` : body.datasetModulePath;
+    const module = (await import(/* @vite-ignore */ rel)) as { WORLD_DATA: WorldData };
+    return module.WORLD_DATA;
+  }
 
-    const task = (async (): Promise<PlanetLodSet> => {
-      let data: WorldData;
-      if (options.loadPlanetWorld) {
-        data = await options.loadPlanetWorld(body);
-      } else if (body.datasetModulePath) {
-        const rel = body.datasetModulePath.startsWith('./')
-          ? `../${body.datasetModulePath.slice(2)}`
-          : body.datasetModulePath;
-        const mod = (await import(/* @vite-ignore */ rel)) as { WORLD_DATA: WorldData };
-        data = mod.WORLD_DATA;
-      } else {
-        throw new Error(`Missing datasetModulePath for ${body.id}`);
-      }
-      if (destroyed) throw new DOMException("Solar system was destroyed during loading.", "AbortError");
-      const prepared = prepareWorld(data);
-      const lodSet = buildPlanetLodSet(data, prepared);
-      lodCache.set(body.id, lodSet);
-      pendingLoads.delete(body.id);
-      if (!destroyed) {
-        scheduleFrame();
-        emitState();
-      }
-      return lodSet;
-    })().catch((err) => {
-      pendingLoads.delete(body.id);
-      throw err;
+  const loadPlanet = (body: CelestialBodyConfig): void => {
+    if (signal.aborted || lodCache.has(body.id) || pendingLoads.has(body.id)) return;
+    failedLoads.delete(body.id);
+    // Settle the owned task on teardown even if an import or custom loader
+    // cannot be cancelled. Only the guarded continuation can prepare geometry.
+    let cancel: () => void;
+    const data = new Promise<WorldData>((resolve, reject) => {
+      cancel = () => reject(signal.reason);
+      signal.addEventListener('abort', cancel, { once: true });
+      void Promise.resolve().then(() => loadWorld(body)).then(resolve, reject);
     });
-
-    pendingLoads.set(body.id, task);
-    return task;
-  };
-
-  const preloadSelectedPlanets = (): void => {
-    for (const body of config.bodies) {
-      if (body.kind === 'planet') {
-        void loadPlanet(body).catch(() => {});
-      }
-    }
+    pendingLoads.add(body.id);
+    void data.then(world => {
+      signal.throwIfAborted();
+      lodCache.set(body.id, buildPlanetLodSet(world, prepareWorld(world)));
+      scheduleFrame();
+    }).catch(() => {
+      if (!signal.aborted) failedLoads.add(body.id);
+    }).finally(() => {
+      signal.removeEventListener('abort', cancel);
+      if (signal.aborted) return;
+      pendingLoads.delete(body.id);
+      emitState();
+    });
   };
 
   const resize = (): boolean => {
@@ -354,7 +349,7 @@ export function createSolarSystem(
   };
 
   const stepKeyboardFlight = (dtSec: number): boolean => {
-    if (!isExperimentalFree() || keysDown.size === 0) return false;
+    if (keysDown.size === 0) return false;
 
     let forward = 0;
     let right = 0;
@@ -367,13 +362,8 @@ export function createSolarSystem(
     if (keysDown.has('KeyQ')) up -= 1;
     if (forward === 0 && right === 0 && up === 0) return false;
 
-    trackedBodyId = null;
-    lastTrackedPos = null;
-    pivotSource = 'free';
-    camera.stopTravel();
-    camera.stopInertia();
-
-    const boost = keysDown.has('ShiftLeft') || keysDown.has('ShiftRight') ? 2.5 : 1.0;
+    const changed = explore(true);
+    const boost = flightBoost ? 2.5 : 1;
     let nearestDist = Math.hypot(camera.position.x, camera.position.y, camera.position.z);
     for (let i = 0; i < lastStates.length; i++) {
       const b = lastStates[i];
@@ -388,7 +378,8 @@ export function createSolarSystem(
     const speed = clamp(nearestDist * 0.95, 1.8, 120) * boost * getPanSens();
     const mag = Math.hypot(right, up, forward) || 1;
     const step = (speed * Math.min(dtSec, 0.05)) / mag;
-    camera.translateLocal(right * step, up * step, forward * step, lastStates, true);
+    camera.translateLocal(right * step, up * step, forward * step, lastStates);
+    if (changed) emitState();
     return true;
   };
 
@@ -444,45 +435,27 @@ export function createSolarSystem(
   };
 
   const drawFrame = (nowMs: number): boolean => {
-    if (destroyed || cssWidth <= 0 || cssHeight <= 0) return false;
+    const active = renderers;
+    if (!active || cssWidth <= 0 || cssHeight <= 0) return false;
     const renderStart = performance.now();
 
-    const nowUtc = getEffectiveTimestamp();
-    lastStates = computeSystemState(config, nowUtc, overrides);
-
-    // Keep tracked pivot locked to body's real UTC orbital motion (carrying camera along smoothly).
-    const trackedState = trackedBodyId ? getBodyState(trackedBodyId) : null;
-    if (trackedState && lastTrackedPos && !camera.isTraveling) {
-      const dx = trackedState.orbitalPosition.x - lastTrackedPos.x;
-      const dy = trackedState.orbitalPosition.y - lastTrackedPos.y;
-      const dz = trackedState.orbitalPosition.z - lastTrackedPos.z;
-      if (dx !== 0 || dy !== 0 || dz !== 0) {
-        camera.position = {
-          x: camera.position.x + dx,
-          y: camera.position.y + dy,
-          z: camera.position.z + dz,
-        };
-      }
-      camera.pivot = { ...trackedState.orbitalPosition };
-    }
-
+    updateBodies();
     const dtSec = lastFrameMs > 0 ? (nowMs - lastFrameMs) * 0.001 : 1 / 60;
-    const wasTraveling = camera.isTraveling;
     const keyMoved = stepKeyboardFlight(dtSec);
+    if (destroyed) return false;
     const camMoved = camera.step(nowMs, dtSec, lastStates, getInertiaDecay());
+    const settled = transition !== null && !camera.isTraveling;
+    if (settled) finishTravel();
     const keepGoing = keyMoved || camMoved;
     lastFrameMs = keepGoing ? nowMs : 0;
-
-    const liveTracked = trackedBodyId ? getBodyState(trackedBodyId) : null;
-    lastTrackedPos = liveTracked ? { ...liveTracked.orbitalPosition } : null;
 
     const basis = camera.buildBasis(cssWidth, cssHeight);
 
     ctx.fillStyle = config.background;
     ctx.fillRect(0, 0, cssWidth, cssHeight);
-    starfield.draw(ctx, basis, cssWidth, cssHeight, getEffectiveStarfield());
+    active.sky.draw(ctx, basis, cssWidth, cssHeight, getEffectiveStarfield());
 
-    sceneRenderer.draw(
+    active.scene.draw(
       ctx,
       config,
       lastStates,
@@ -509,10 +482,8 @@ export function createSolarSystem(
     drawNavGizmos(basis);
 
     lastRenderCostMs = Number((performance.now() - renderStart).toFixed(2));
-    if (wasTraveling && !camera.isTraveling) {
-      emitState();
-    }
-    return keepGoing || surfaceRenderer.needsMoreWork;
+    if (settled) emitState();
+    return keepGoing || active.surface.needsMoreWork;
   };
 
   const tick = (nowMs: number): void => {
@@ -523,37 +494,28 @@ export function createSolarSystem(
     }
   };
 
-  /**
-   * Smoothly travels to a body and makes it the convenient rotation pivot upon arrival,
-   * while STILL allowing unrestricted pointer-directed zooming and panning away anytime!
-   */
   const focusBody = (id: string, focusOpts?: { track?: boolean }): void => {
     if (destroyed) return;
     const cfg = getBodyConfig(id);
     if (!cfg) return;
-
-    const nowUtc = getEffectiveTimestamp();
-    lastStates = computeSystemState(config, nowUtc, overrides);
+    cancelInput();
+    interruptMotion();
+    updateBodies();
     const st = getBodyState(id);
     if (!st) return;
 
-    if (cfg.kind === 'planet') {
-      void loadPlanet(cfg).catch(() => {});
-    }
-
+    if (cfg.kind === 'planet') loadPlanet(cfg);
     selectedBodyId = id;
-    // Hybrid default: focused body becomes the intuitive orbit pivot upon arrival!
-    const engagePivot = focusOpts?.track !== false;
-    trackedBodyId = engagePivot ? id : null;
-    pivotSource = engagePivot ? 'tracked' : pivotSource;
-    lastTrackedPos = trackedBodyId ? { ...st.orbitalPosition } : null;
-    options.onBodySelect?.(cfg);
+    focusedBodyId = null;
+    atOverview = false;
+    detachTracking();
+    transition = { kind: 'focus', bodyId: id, track: focusOpts?.track !== false };
 
     const travelCfg = getEffectiveTravel();
     const endDist =
       cfg.kind === 'star'
-        ? camera.distanceForBodyFit(st.relativeRadius, 0.54)
-        : camera.distanceForBodyFit(st.relativeRadius, 0.72);
+        ? camera.distanceForBodyFit(st.relativeRadius, 0.54, config.defaultCamera.fovDeg)
+        : camera.distanceForBodyFit(st.relativeRadius, 0.72, config.defaultCamera.fovDeg);
 
     let approachDir: Vec3;
     let endOrientation;
@@ -597,67 +559,58 @@ export function createSolarSystem(
       durationMs: travelCfg.durationMs,
       easing: travelCfg.easing,
       endBodyId: id,
-      endOffsetOrPos: endOffset,
       resolvedEndPos,
       endPivot: st.orbitalPosition,
       endOrientation,
       endFovDeg: config.defaultCamera.fovDeg,
       avoidStarRadius: Math.max(7.5, (lastStates[0]?.relativeRadius ?? 2.8) * 2.8),
-    });
+    }, lastStates);
 
+    if (!camera.isTraveling) finishTravel();
+    onBodySelect?.(cfg);
     emitState();
     scheduleFrame();
   };
 
   const selectBody = (id: string | null): void => {
     if (destroyed) return;
+    const body = getBodyConfig(id);
+    if (id !== null && !body) return;
     selectedBodyId = id;
-    if (id === null) {
-      trackedBodyId = null;
-      lastTrackedPos = null;
-      pivotSource = 'system';
-      camera.pivot = { x: 0, y: 0, z: 0 };
-      options.onBodySelect?.(null);
-    } else {
-      options.onBodySelect?.(getBodyConfig(id));
-    }
+    onBodySelect?.(body);
     emitState();
     scheduleFrame();
   };
 
   const setTracking = (bodyId: string | null): void => {
     if (destroyed) return;
-    if (bodyId === null) {
-      trackedBodyId = null;
-      lastTrackedPos = null;
-      pivotSource = 'system';
-      // Changing pivot never moves the camera.
-      camera.pivot = { x: 0, y: 0, z: 0 };
-    } else {
-      const cfg = getBodyConfig(bodyId);
-      if (!cfg) return;
-      trackedBodyId = bodyId;
-      selectedBodyId = bodyId;
+    const body = getBodyState(bodyId);
+    if (bodyId !== null && !body) return;
+    cancelInput();
+    interruptMotion();
+    detachTracking();
+    if (body && focusedBodyId !== bodyId) focusedBodyId = null;
+    if (body) {
+      atOverview = false;
+      trackedBodyId = body.id;
       pivotSource = 'tracked';
-      const st = getBodyState(bodyId);
-      if (st) {
-        lastTrackedPos = { ...st.orbitalPosition };
-        // Changing pivot never moves the camera.
-        camera.pivot = { ...st.orbitalPosition };
-      }
+      camera.pivot = body.orbitalPosition;
     }
     emitState();
     scheduleFrame();
   };
 
-  const fitSystem = (): void => {
+  const restoreOverview = (immediate = false): void => {
     if (destroyed) return;
-    trackedBodyId = null;
-    lastTrackedPos = null;
+    cancelInput();
+    interruptMotion();
+    updateBodies();
+    detachTracking();
     selectedBodyId = null;
-    pivotSource = 'system';
+    focusedBodyId = null;
     hoveredBodyId = null;
-    options.onBodySelect?.(null);
+    atOverview = false;
+    transition = { kind: 'overview' };
 
     const travelCfg = getEffectiveTravel();
     const aspect = cssWidth > 0 && cssHeight > 0 ? cssWidth / cssHeight : 1.6;
@@ -671,184 +624,169 @@ export function createSolarSystem(
 
     camera.startTravel({
       nowMs: performance.now(),
-      durationMs: Math.round(travelCfg.durationMs * 0.92),
+      durationMs: immediate ? 0 : Math.round(travelCfg.durationMs * 0.92),
       easing: travelCfg.easing,
       endBodyId: null,
-      endOffsetOrPos: endPos,
       resolvedEndPos: endPos,
       endPivot: { x: 0, y: 0, z: 0 },
       endOrientation: endQuat,
       endFovDeg: config.defaultCamera.fovDeg,
-    });
+    }, lastStates);
 
+    if (!camera.isTraveling) finishTravel();
+    onBodySelect?.(null);
     emitState();
     scheduleFrame();
   };
+  const fitSystem = (): void => restoreOverview();
 
-  // --- Hybrid pointer, pan, pinch, pointer-ray wheel & keyboard navigation ---
-
-  const toLocal = (clientX: number, clientY: number): { x: number; y: number } => {
+  const toLocal = (clientX: number, clientY: number): PointerSample => {
     const rect = canvas.getBoundingClientRect();
     return { x: clientX - rect.left, y: clientY - rect.top };
   };
 
-  const initPinch = (): void => {
-    const iter = pointers.values();
-    const p1 = iter.next().value;
-    const p2 = iter.next().value;
-    if (!p1 || !p2) return;
-    pinchActive = true;
-    activePointerId = null;
-    pinchMidX = (p1.x + p2.x) * 0.5;
-    pinchMidY = (p1.y + p2.y) * 0.5;
-    pinchDist = Math.max(12, Math.hypot(p2.x - p1.x, p2.y - p1.y));
-    camera.stopInertia();
-    camera.stopTravel();
+  const pointerDistance = (a: PointerSample, b: PointerSample): number => Math.hypot(a.x - b.x, a.y - b.y);
+  const midpoint = (a: PointerSample, b: PointerSample): PointerSample => ({ x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 });
+  const makeSingle = (
+    id: number, point: PointerSample, time: number, mode: 'orbit' | 'pan', fresh: boolean,
+  ): Gesture => ({
+    kind: 'single', id, mode, origin: point, last: point, time,
+    dragged: false, tap: fresh && mode === 'orbit', inertia: fresh && mode === 'orbit', yaw: 0, pitch: 0,
+  });
+
+  const rebaseGesture = (time: number): void => {
+    const iter = pointers.entries();
+    const first = iter.next().value;
+    const second = iter.next().value;
+    if (first && second) {
+      const center = midpoint(first[1], second[1]);
+      gesture = {
+        kind: 'pinch',
+        ids: [first[0], second[0]],
+        origin: center,
+        midpoint: center,
+        distance: Math.max(12, pointerDistance(first[1], second[1])),
+      };
+      canvas.style.cursor = 'grabbing';
+    } else if (first) {
+      gesture = makeSingle(first[0], first[1], time, 'orbit', false);
+      canvas.style.cursor = 'grab';
+    } else {
+      gesture = { kind: 'idle' };
+      canvas.style.cursor = 'grab';
+    }
   };
 
-  const handleContextMenu = (e: MouseEvent): void => {
-    e.preventDefault();
+  const releaseCapture = (id: number): void => {
+    if (canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id);
+  };
+
+  const cancelGesture = (): void => {
+    const ids = [...pointers.keys()];
+    pointers.clear();
+    gesture = { kind: 'idle' };
+    lastEmptyTap = null;
+    hoveredBodyId = null;
+    for (const id of ids) releaseCapture(id);
+    canvas.style.cursor = 'grab';
+  };
+
+  const cancelInput = (): void => {
+    cancelGesture();
+    keysDown.clear();
+    flightBoost = false;
   };
 
   const handlePointerDown = (e: PointerEvent): void => {
-    if (e.pointerType === 'mouse' && e.button !== 0 && e.button !== 1 && e.button !== 2) return;
-
-    camera.stopInertia();
-    camera.stopTravel();
-
-    const local = toLocal(e.clientX, e.clientY);
-    pointers.set(e.pointerId, local);
-
+    if (e.button !== 0 && e.button !== 1 && e.button !== 2) return;
+    keysDown.clear();
+    const interrupted = interruptMotion();
+    const point = toLocal(e.clientX, e.clientY);
+    pointers.set(e.pointerId, point);
     try {
       canvas.setPointerCapture(e.pointerId);
     } catch {
-      // Synthetic event fallback.
+      // A pointer may have ended before capture was available.
     }
-
     if (pointers.size === 1) {
-      pinchActive = false;
-      activePointerId = e.pointerId;
-      // Right/Middle/Shift panning is only enabled in developer experimental free-camera mode.
-      dragMode =
-        isExperimentalFree() && (e.button === 1 || e.button === 2 || e.shiftKey)
-          ? 'pan'
-          : 'orbit';
-      ptrDownX = local.x;
-      ptrDownY = local.y;
-      ptrLastX = local.x;
-      ptrLastY = local.y;
-      ptrLastTimeMs = e.timeStamp || performance.now();
-      ptrDragged = false;
-      velYaw = 0;
-      velPitch = 0;
-    } else if (pointers.size === 2) {
-      initPinch();
-      canvas.style.cursor = 'grabbing';
+      const mode = e.button === 1 || e.button === 2 || e.shiftKey ? 'pan' : 'orbit';
+      if (mode !== 'orbit' || e.pointerType !== 'mouse') lastEmptyTap = null;
+      gesture = makeSingle(e.pointerId, point, e.timeStamp, mode, true);
+    } else {
+      lastEmptyTap = null;
+      rebaseGesture(e.timeStamp);
     }
+    if (interrupted) emitState();
   };
 
   const handlePointerMove = (e: PointerEvent): void => {
-    const local = toLocal(e.clientX, e.clientY);
-    const sample = pointers.get(e.pointerId);
-    if (sample) {
-      sample.x = local.x;
-      sample.y = local.y;
+    const point = toLocal(e.clientX, e.clientY);
+    const active = gesture;
+    if (pointers.has(e.pointerId)) pointers.set(e.pointerId, point);
+
+    if (active.kind === 'pinch') {
+      if (!active.ids.includes(e.pointerId)) return;
+      const first = pointers.get(active.ids[0])!;
+      const second = pointers.get(active.ids[1])!;
+      const center = midpoint(first, second);
+      const distance = Math.max(12, pointerDistance(first, second));
+      const delta = -Math.log(distance / active.distance) / 0.00165;
+      if (delta !== 0 || pointerDistance(center, active.midpoint) !== 0) {
+        const free = pointerDistance(center, active.origin) >= DRAG_CLICK_THRESHOLD_PX;
+        const changed = explore(free);
+        active.depth = camera.zoomAt(camera.buildBasis(cssWidth, cssHeight), active.midpoint, center, delta, lastStates, {
+          sensitivity: getZoomSens(), movePivot: !trackedBodyId, depth: active.depth,
+        });
+        if (changed) emitState();
+        scheduleFrame();
+      }
+      active.midpoint = center;
+      active.distance = distance;
+      return;
     }
 
-    // Two-finger touch pinch: target-centered zoom by default; midpoint pan+zoom in experimental mode.
-    if (pinchActive && pointers.size >= 2) {
-      const iter = pointers.values();
-      const p1 = iter.next().value!;
-      const p2 = iter.next().value!;
-      const midX = (p1.x + p2.x) * 0.5;
-      const midY = (p1.y + p2.y) * 0.5;
-      const dist = Math.max(12, Math.hypot(p2.x - p1.x, p2.y - p1.y));
-      const basis = camera.buildBasis(cssWidth, cssHeight);
-
-      if (isExperimentalFree()) {
-        const panX = midX - pinchMidX;
-        const panY = midY - pinchMidY;
-        if (panX !== 0 || panY !== 0) {
-          if (Math.hypot(panX, panY) > 1.5 && trackedBodyId !== null) {
-            trackedBodyId = null;
-            lastTrackedPos = null;
-            pivotSource = 'free';
-          }
-          camera.panByPixels(panX, panY, basis, lastStates, getPanSens());
+    if (active.kind === 'single') {
+      if (active.id !== e.pointerId) return;
+      if (!active.dragged && pointerDistance(point, active.origin) < DRAG_CLICK_THRESHOLD_PX) return;
+      if (!active.dragged) {
+        active.dragged = true;
+        lastEmptyTap = null;
+        hoveredBodyId = null;
+        canvas.style.cursor = active.mode === 'pan' ? 'move' : 'grabbing';
+      }
+      const dx = point.x - active.last.x;
+      const dy = point.y - active.last.y;
+      if (dx === 0 && dy === 0) return;
+      const free = active.mode === 'pan';
+      // Subsequent orbit events replace the drag velocity. Inertia begins
+      // only on a valid release of the original one-pointer gesture.
+      const changed = explore(free);
+      if (free) {
+        camera.panByPixels(dx, dy, camera.buildBasis(cssWidth, cssHeight), lastStates, getPanSens());
+      } else {
+        const scale = 0.0055 * getRotSens() * computeOrbitScaleFactor();
+        const yaw = -dx * scale;
+        const pitch = -dy * scale;
+        camera.orbitAround(camera.pivot, yaw, pitch, lastStates);
+        const dt = e.timeStamp - active.time;
+        if (dt > 0.5 && dt < 120) {
+          active.yaw += (yaw * 1000 / dt - active.yaw) * VELOCITY_SMOOTHING;
+          active.pitch += (pitch * 1000 / dt - active.pitch) * VELOCITY_SMOOTHING;
+        } else if (dt >= 120) {
+          active.yaw = 0;
+          active.pitch = 0;
         }
       }
-
-      const ratio = dist / pinchDist;
-      if (Math.abs(ratio - 1) > 1e-4) {
-        const deltaEq = -Math.log(ratio) / 0.00145;
-        if (isExperimentalFree()) {
-          camera.zoomAlongPointerRay(
-            basis,
-            midX,
-            midY,
-            deltaEq,
-            lastStates,
-            e.timeStamp || performance.now(),
-            getZoomSens(),
-          );
-          releaseDistantPivotIfNeeded();
-        } else {
-          zoomTowardPivot(deltaEq);
-        }
-      }
-
-      pinchMidX = midX;
-      pinchMidY = midY;
-      pinchDist = dist;
+      active.last = point;
+      active.time = e.timeStamp;
+      if (changed) emitState();
       scheduleFrame();
       return;
     }
 
-    if (activePointerId === e.pointerId) {
-      const now = e.timeStamp || performance.now();
-      const dx = local.x - ptrLastX;
-      const dy = local.y - ptrLastY;
-      const dtMs = now - ptrLastTimeMs;
-
-      if (!ptrDragged && Math.hypot(local.x - ptrDownX, local.y - ptrDownY) >= DRAG_CLICK_THRESHOLD_PX) {
-        ptrDragged = true;
-        hoveredBodyId = null;
-        canvas.style.cursor = dragMode === 'pan' ? 'move' : 'grabbing';
-      }
-
-      if (ptrDragged && (dx !== 0 || dy !== 0)) {
-        const basis = camera.buildBasis(cssWidth, cssHeight);
-        if (dragMode === 'pan') {
-          // Panning moves camera & pivot together so future orbiting rotates around the new region.
-          if (trackedBodyId !== null) {
-            trackedBodyId = null;
-            lastTrackedPos = null;
-          }
-          pivotSource = 'free';
-          camera.panByPixels(dx, dy, basis, lastStates, getPanSens());
-        } else {
-          // Left-drag / 1-finger drag ALWAYS orbits intuitively around the current rotation pivot!
-          const scale = computeOrbitScaleFactor();
-          const dYaw = -dx * 0.0055 * getRotSens() * scale;
-          const dPitch = -dy * 0.0055 * getRotSens() * scale;
-          camera.orbitAround(camera.pivot, dYaw, dPitch, lastStates);
-
-          if (dtMs > 0.5 && dtMs < 120) {
-            const dtSec = dtMs * 0.001;
-            velYaw = velYaw * (1 - VELOCITY_SMOOTHING) + (dYaw / dtSec) * VELOCITY_SMOOTHING;
-            velPitch = velPitch * (1 - VELOCITY_SMOOTHING) + (dPitch / dtSec) * VELOCITY_SMOOTHING;
-          }
-        }
-        ptrLastX = local.x;
-        ptrLastY = local.y;
-        ptrLastTimeMs = now;
-        scheduleFrame();
-      }
-      return;
-    }
-
-    const hit = sceneRenderer.hitTest(local.x, local.y);
-    const nextHover = hit ? hit.id : null;
+    if (e.pointerType === 'touch' || e.buttons !== 0) return;
+    const hit = renderers?.scene.hitTest(point.x, point.y);
+    const nextHover = hit?.id ?? null;
     if (nextHover !== hoveredBodyId) {
       hoveredBodyId = nextHover;
       canvas.style.cursor = nextHover ? 'pointer' : 'grab';
@@ -857,144 +795,91 @@ export function createSolarSystem(
   };
 
   const handlePointerUp = (e: PointerEvent): void => {
-    if (!pointers.has(e.pointerId)) return;
-    if (canvas.hasPointerCapture?.(e.pointerId)) {
-      try {
-        canvas.releasePointerCapture(e.pointerId);
-      } catch {
-        // Ignore.
-      }
-    }
-    pointers.delete(e.pointerId);
-
-    if (pinchActive) {
-      if (pointers.size >= 2) {
-        initPinch();
-        return;
-      }
-      pinchActive = false;
-      if (pointers.size === 1) {
-        const [remId, rem] = pointers.entries().next().value!;
-        activePointerId = remId;
-        ptrLastX = rem.x;
-        ptrLastY = rem.y;
-        ptrLastTimeMs = e.timeStamp || performance.now();
-        return;
-      }
-      activePointerId = null;
-      canvas.style.cursor = 'grab';
-      emitState();
+    if (!pointers.delete(e.pointerId)) return;
+    releaseCapture(e.pointerId);
+    const active = gesture;
+    if (active.kind !== 'single') {
+      rebaseGesture(e.timeStamp);
       return;
     }
 
-    if (e.pointerId !== activePointerId) return;
-    const wasDragged = ptrDragged;
-    const wasMode = dragMode;
-    activePointerId = null;
-    ptrDragged = false;
-
-    const local = toLocal(e.clientX, e.clientY);
-    if (!wasDragged && wasMode === 'orbit') {
-      const hit = sceneRenderer.hitTest(local.x, local.y);
+    gesture = { kind: 'idle' };
+    const point = toLocal(e.clientX, e.clientY);
+    const hit = renderers?.scene.hitTest(point.x, point.y);
+    canvas.style.cursor = hit && e.pointerType !== 'touch' ? 'pointer' : 'grab';
+    if (active.tap && !active.dragged && pointerDistance(point, active.origin) < DRAG_CLICK_THRESHOLD_PX) {
       if (hit) {
-        // Single-click / tap initiates smooth guided travel & makes body the target!
-        focusBody(hit.id, { track: true });
-        return;
-      }
-    }
-
-    const hit = sceneRenderer.hitTest(local.x, local.y);
-    canvas.style.cursor = hit ? 'pointer' : 'grab';
-
-    if (wasDragged) {
-      if (wasMode === 'orbit') {
-        const idleMs = (e.timeStamp || performance.now()) - ptrLastTimeMs;
-        if (idleMs <= MAX_SAMPLE_IDLE_MS) {
-          camera.launchAngularInertia(velYaw, velPitch);
-          if (camera.isInertiaActive) {
-            scheduleFrame();
-          }
+        focusBody(hit.id);
+      } else if (e.pointerType === 'mouse') {
+        if (lastEmptyTap && e.timeStamp - lastEmptyTap.time < 450 && pointerDistance(point, lastEmptyTap.point) < DRAG_CLICK_THRESHOLD_PX) {
+          fitSystem();
+        } else {
+          lastEmptyTap = { point, time: e.timeStamp };
         }
       }
-      emitState();
+    } else if (active.inertia && active.dragged && e.timeStamp - active.time <= MAX_SAMPLE_IDLE_MS) {
+      camera.launchAngularInertia(active.yaw, active.pitch);
+      if (camera.isInertiaActive) scheduleFrame();
     }
+    if (active.dragged) emitState();
   };
 
-  const handlePointerLeave = (): void => {
-    if (activePointerId !== null || hoveredBodyId === null) return;
+  const handlePointerCancel = (e: PointerEvent): void => {
+    if (!pointers.has(e.pointerId)) return;
+    cancelGesture();
+    camera.stopInertia();
+    scheduleFrame();
+  };
+
+  const handlePointerLeave = (e: PointerEvent): void => {
+    if (pointers.has(e.pointerId) && !canvas.hasPointerCapture(e.pointerId)) handlePointerCancel(e);
+    if (gesture.kind !== 'idle' || hoveredBodyId === null) return;
     hoveredBodyId = null;
     canvas.style.cursor = 'grab';
     scheduleFrame();
   };
 
-  /** Target-centered spatial zoom by default; pointer-directed ray zoom in experimental mode. */
   const handleWheel = (e: WheelEvent): void => {
     e.preventDefault();
-    const local = toLocal(e.clientX, e.clientY);
-    let deltaY = e.deltaY;
-    if (e.deltaMode === 1) deltaY *= 16;
-    else if (e.deltaMode === 2) deltaY *= cssHeight || 600;
-    if (e.ctrlKey) deltaY *= 2.4;
-
-    if (isExperimentalFree()) {
-      const basis = camera.buildBasis(cssWidth, cssHeight);
-      camera.zoomAlongPointerRay(
-        basis,
-        local.x,
-        local.y,
-        deltaY,
-        lastStates,
-        e.timeStamp || performance.now(),
-        getZoomSens(),
-      );
-      releaseDistantPivotIfNeeded();
-    } else {
-      zoomTowardPivot(deltaY);
-    }
-
+    let delta = e.deltaY;
+    if (e.deltaMode === 1) delta *= 16;
+    if (e.deltaMode === 2) delta *= cssHeight;
+    if (e.ctrlKey) delta *= 2.4;
+    if (delta === 0 || !Number.isFinite(delta)) return;
+    if (gesture.kind !== 'idle') cancelGesture();
+    keysDown.clear();
+    lastEmptyTap = null;
+    explore(false);
+    const point = toLocal(e.clientX, e.clientY);
+    camera.zoomAt(camera.buildBasis(cssWidth, cssHeight), point, point, delta, lastStates, { sensitivity: getZoomSens() });
     scheduleFrame();
     emitState();
   };
 
-  const handleDoubleClick = (e: MouseEvent): void => {
-    const local = toLocal(e.clientX, e.clientY);
-    const hit = sceneRenderer.hitTest(local.x, local.y);
-    if (hit) {
-      focusBody(hit.id, { track: true });
-    } else {
-      fitSystem();
-    }
-  };
-
   const handleKeyDown = (e: KeyboardEvent): void => {
-    const tag = (e.target as HTMLElement | null)?.tagName;
-    if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
-
-    if (
-      e.code === 'KeyW' ||
-      e.code === 'KeyA' ||
-      e.code === 'KeyS' ||
-      e.code === 'KeyD' ||
-      e.code === 'KeyQ' ||
-      e.code === 'KeyE' ||
-      e.code === 'ArrowUp' ||
-      e.code === 'ArrowDown' ||
-      e.code === 'ArrowLeft' ||
-      e.code === 'ArrowRight' ||
-      e.code === 'ShiftLeft' ||
-      e.code === 'ShiftRight'
-    ) {
-      keysDown.add(e.code);
-      scheduleFrame();
-    }
+    if (e.altKey || e.ctrlKey || e.metaKey) return;
+    if (e.key === 'Shift') flightBoost = true;
+    if (!FLIGHT_KEYS.has(e.code)) return;
+    e.preventDefault();
+    lastEmptyTap = null;
+    if (gesture.kind !== 'idle') cancelGesture();
+    if (camera.prefersReducedMotion && e.repeat) return;
+    flightBoost = e.shiftKey;
+    const first = keysDown.size === 0;
+    keysDown.add(e.code);
+    if (camera.prefersReducedMotion || first) stepKeyboardFlight(1 / (camera.prefersReducedMotion ? 30 : 60));
+    if (camera.prefersReducedMotion) keysDown.clear();
+    scheduleFrame();
   };
 
   const handleKeyUp = (e: KeyboardEvent): void => {
     keysDown.delete(e.code);
+    flightBoost = e.shiftKey;
   };
 
   const handleWindowBlur = (): void => {
-    keysDown.clear();
+    cancelInput();
+    camera.stopInertia();
   };
 
   const handleResize = (): void => {
@@ -1007,7 +892,8 @@ export function createSolarSystem(
   const handleVisibilityChange = (): void => {
     isHidden = document.hidden;
     if (isHidden) {
-      keysDown.clear();
+      handleWindowBlur();
+      lastFrameMs = 0;
       if (rafId !== 0) {
         cancelAnimationFrame(rafId);
         rafId = 0;
@@ -1035,89 +921,25 @@ export function createSolarSystem(
     }
   };
 
-  canvas.style.touchAction = 'none';
-  canvas.style.cursor = 'grab';
-  canvas.addEventListener('pointerdown', handlePointerDown);
-  canvas.addEventListener('pointermove', handlePointerMove);
-  canvas.addEventListener('pointerup', handlePointerUp);
-  canvas.addEventListener('pointercancel', handlePointerUp);
-  canvas.addEventListener('pointerleave', handlePointerLeave);
-  canvas.addEventListener('wheel', handleWheel, { passive: false });
-  canvas.addEventListener('dblclick', handleDoubleClick);
-  canvas.addEventListener('contextmenu', handleContextMenu);
-
-  window.addEventListener('keydown', handleKeyDown);
-  window.addEventListener('keyup', handleKeyUp);
-  window.addEventListener('blur', handleWindowBlur);
-
   let resizeObserver: ResizeObserver | null = null;
-  if (typeof ResizeObserver !== 'undefined') {
-    resizeObserver = new ResizeObserver(handleResize);
-    resizeObserver.observe(canvas);
-  }
-  window.addEventListener('resize', handleResize);
-  document.addEventListener('visibilitychange', handleVisibilityChange);
-
-  resize();
-  const initAspect = cssWidth > 0 && cssHeight > 0 ? cssWidth / cssHeight : 1.6;
-  if (initAspect < 0.8) {
-    const d = config.defaultCamera.distance * 1.44;
-    camera.position = { x: initBack.x * d, y: initBack.y * d, z: initBack.z * d };
-  }
-  drawFrame(performance.now());
-  emitState();
-  startSyncTimer();
-  preloadSelectedPlanets();
-
-  return {
+  const controller: SolarSystemController = {
     focusBody,
     selectBody,
     setTracking,
     fitSystem,
-
-    resetCamera(): void {
-      if (destroyed) return;
-      selectedBodyId = null;
-      trackedBodyId = null;
-      pivotSource = 'system';
-      lastTrackedPos = null;
-      options.onBodySelect?.(null);
-      camera.stopTravel();
-      camera.stopInertia();
-      const q = quatFromSpherical(
-        config.defaultCamera.azimuthDeg * DEG_TO_RAD,
-        config.defaultCamera.elevationDeg * DEG_TO_RAD,
-      );
-      const back = rotateVecByQuat(q, { x: 0, y: 0, z: 1 });
-      const aspect = cssWidth > 0 && cssHeight > 0 ? cssWidth / cssHeight : 1.6;
-      const d = aspect < 0.8 ? config.defaultCamera.distance * 1.44 : config.defaultCamera.distance;
-      camera.orientation = q;
-      camera.pivot = { x: 0, y: 0, z: 0 };
-      camera.position = { x: back.x * d, y: back.y * d, z: back.z * d };
-      camera.fovDeg = config.defaultCamera.fovDeg;
-      scheduleFrame();
-      emitState();
-    },
+    resetCamera: () => restoreOverview(true),
 
     setCameraView(partial): void {
       if (destroyed) return;
-      camera.stopTravel();
-      camera.stopInertia();
-      if (partial.position) {
-        camera.position = { ...partial.position };
-        camera.enforceClearance(lastStates);
-      }
+      cancelInput();
+      explore(true);
+      updateBodies();
+      if (partial.position) camera.moveTo(partial.position, lastStates);
       if (partial.azimuthDeg !== undefined || partial.elevationDeg !== undefined || partial.distance !== undefined) {
         const cur = sphericalFromQuat(camera.orientation);
-        camera.setSphericalAroundPivot(
-          partial.azimuthDeg ?? cur.azimuthDeg,
-          partial.elevationDeg ?? cur.elevationDeg,
-          partial.distance,
-          false,
-        );
-        camera.enforceClearance(lastStates);
+        camera.setSphericalAroundPivot(partial.azimuthDeg ?? cur.azimuthDeg, partial.elevationDeg ?? cur.elevationDeg, lastStates, partial.distance);
       }
-      if (partial.fovDeg !== undefined) {
+      if (partial.fovDeg !== undefined && Number.isFinite(partial.fovDeg)) {
         camera.fovDeg = clamp(partial.fovDeg, 20, 68);
       }
       scheduleFrame();
@@ -1126,7 +948,9 @@ export function createSolarSystem(
 
     setOverrides(next: SolarTuningOverrides): void {
       if (destroyed) return;
+      const timeOrBodiesChanged = next.simulatedUtcMs !== overrides.simulatedUtcMs || next.bodies || overrides.bodies;
       overrides = cloneOverrides(next);
+      if (timeOrBodiesChanged) updateBodies(true);
       scheduleFrame();
       emitState();
     },
@@ -1138,6 +962,7 @@ export function createSolarSystem(
     resetOverrides(): void {
       if (destroyed) return;
       overrides = {};
+      updateBodies(true);
       this.resetCamera();
     },
 
@@ -1196,55 +1021,10 @@ export function createSolarSystem(
       return JSON.stringify(payload, null, 2);
     },
 
-    getState(): SolarSystemStateSnapshot {
-      const sph = sphericalFromQuat(camera.orientation);
-      const selState = getBodyState(selectedBodyId);
-      const distToSelected = selState
-        ? Math.hypot(
-            camera.position.x - selState.orbitalPosition.x,
-            camera.position.y - selState.orbitalPosition.y,
-            camera.position.z - selState.orbitalPosition.z,
-          )
-        : null;
-      const distToPivot = Math.hypot(
-        camera.position.x - camera.pivot.x,
-        camera.position.y - camera.pivot.y,
-        camera.position.z - camera.pivot.z,
-      );
-
-      return {
-        navigationMode: getNavigationMode(),
-        pivotSource,
-        selectedBodyId,
-        trackedBodyId,
-        focusedBodyId: selectedBodyId,
-        hoveredBodyId,
-        isTraveling: camera.isTraveling,
-        distanceToSelected: distToSelected,
-        distanceToPivot: distToPivot,
-        timestampUtcMs: getEffectiveTimestamp(),
-        isSimulatedTime: overrides.simulatedUtcMs != null,
-        camera: {
-          position: { ...camera.position },
-          pivot: { ...camera.pivot },
-          distanceFromOrigin: Math.hypot(camera.position.x, camera.position.y, camera.position.z),
-          fovDeg: camera.fovDeg,
-          azimuthDeg: sph.azimuthDeg,
-          elevationDeg: sph.elevationDeg,
-        },
-        lastFrameMs: lastRenderCostMs,
-        pointerDiag: camera.lastPointerDiag,
-        surfaceDiag: surfaceRenderer.lastDiag,
-        bodies:
-          lastStates.length > 0
-            ? lastStates
-            : computeSystemState(config, getEffectiveTimestamp(), overrides),
-        loadingCount: pendingLoads.size,
-      };
-    },
+    getState: snapshotState,
 
     getSunDirectionCamera(bodyId: string): Vec3 | null {
-      const proj = sceneRenderer.projectedBodies.find((b) => b.config.id === bodyId);
+      const proj = renderers?.scene.projectedBodies.find((b) => b.config.id === bodyId);
       return proj ? { ...proj.sunDirCamera } : null;
     },
 
@@ -1257,44 +1037,77 @@ export function createSolarSystem(
     destroy(): void {
       if (destroyed) return;
       destroyed = true;
-      keysDown.clear();
+      onStateChange = undefined;
+      onBodySelect = undefined;
+      worldLoader = undefined;
+      lifetime.abort();
+      cancelInput();
       stopSyncTimer();
       camera.stopTravel();
       camera.stopInertia();
-      if (rafId !== 0) {
-        cancelAnimationFrame(rafId);
-        rafId = 0;
-      }
-      starRenderer.destroy();
-      lightingShader.destroy();
-      surfaceRenderer.destroy();
-      starfield.destroy();
+      transition = null;
+      if (rafId !== 0) cancelAnimationFrame(rafId);
+      rafId = 0;
+      resizeObserver?.disconnect();
+      resizeObserver = null;
+      const disposed = renderers;
+      renderers = null;
+      disposed?.star.destroy();
+      disposed?.light.destroy();
+      disposed?.surface.destroy();
+      disposed?.sky.destroy();
       lodCache.clear();
       pendingLoads.clear();
-
-      canvas.removeEventListener('pointerdown', handlePointerDown);
-      canvas.removeEventListener('pointermove', handlePointerMove);
-      canvas.removeEventListener('pointerup', handlePointerUp);
-      canvas.removeEventListener('pointercancel', handlePointerUp);
-      canvas.removeEventListener('pointerleave', handlePointerLeave);
-      canvas.removeEventListener('wheel', handleWheel);
-      canvas.removeEventListener('dblclick', handleDoubleClick);
-      canvas.removeEventListener('contextmenu', handleContextMenu);
-
-      window.removeEventListener('keydown', handleKeyDown);
-      window.removeEventListener('keyup', handleKeyUp);
-      window.removeEventListener('blur', handleWindowBlur);
-
-      if (resizeObserver) {
-        resizeObserver.disconnect();
-        resizeObserver = null;
-      }
-      window.removeEventListener('resize', handleResize);
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
-      canvas.style.touchAction = '';
-      canvas.style.cursor = '';
+      failedLoads.clear();
+      lastStates = [];
+      canvas.style.touchAction = initialTouchAction;
+      canvas.style.cursor = initialCursor;
     },
   };
+
+  try {
+    canvas.style.touchAction = 'none';
+    canvas.style.cursor = 'grab';
+    canvas.addEventListener('pointerdown', handlePointerDown, { signal });
+    canvas.addEventListener('pointermove', handlePointerMove, { signal });
+    canvas.addEventListener('pointerup', handlePointerUp, { signal });
+    canvas.addEventListener('pointercancel', handlePointerCancel, { signal });
+    canvas.addEventListener('lostpointercapture', handlePointerCancel, { signal });
+    canvas.addEventListener('pointerleave', handlePointerLeave, { signal });
+    canvas.addEventListener('wheel', handleWheel, { passive: false, signal });
+    canvas.addEventListener('contextmenu', event => event.preventDefault(), { signal });
+    canvas.addEventListener('keydown', handleKeyDown, { signal });
+    canvas.addEventListener('blur', handleWindowBlur, { signal });
+    window.addEventListener('keyup', handleKeyUp, { signal });
+    window.addEventListener('blur', handleWindowBlur, { signal });
+    window.addEventListener('resize', handleResize, { signal });
+    document.addEventListener('visibilitychange', handleVisibilityChange, { signal });
+    camera.reducedMotionQuery?.addEventListener('change', () => {
+      keysDown.clear();
+      camera.stopInertia();
+      scheduleFrame();
+    }, { signal });
+    if (typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(handleResize);
+      resizeObserver.observe(canvas);
+    }
+
+    resize();
+    if (cssWidth / cssHeight < 0.8) {
+      const distance = config.defaultCamera.distance * 1.44;
+      camera.position = { x: initBack.x * distance, y: initBack.y * distance, z: initBack.z * distance };
+    }
+    drawFrame(performance.now());
+    for (const body of config.bodies) {
+      if (body.kind === 'planet') loadPlanet(body);
+    }
+    emitState();
+    startSyncTimer();
+  } catch (error) {
+    controller.destroy();
+    throw error;
+  }
+  return controller;
 }
 
 function cloneOverrides(src?: SolarTuningOverrides): SolarTuningOverrides {
@@ -1302,7 +1115,6 @@ function cloneOverrides(src?: SolarTuningOverrides): SolarTuningOverrides {
   const out: SolarTuningOverrides = {};
   if (src.showAxisIndicator !== undefined) out.showAxisIndicator = src.showAxisIndicator;
   if (src.showNavGizmos !== undefined) out.showNavGizmos = src.showNavGizmos;
-  if (src.experimentalFreeCamera !== undefined) out.experimentalFreeCamera = src.experimentalFreeCamera;
   if (src.simulatedUtcMs !== undefined) out.simulatedUtcMs = src.simulatedUtcMs;
   if (src.rotationSensitivity !== undefined) out.rotationSensitivity = src.rotationSensitivity;
   if (src.panSensitivity !== undefined) out.panSensitivity = src.panSensitivity;

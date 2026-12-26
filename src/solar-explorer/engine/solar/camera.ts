@@ -1,7 +1,8 @@
 import {
+  addVec3,
   clamp,
-  crossVec3,
   DEG_TO_RAD,
+  dotVec3,
   lenVec3,
   lerpVec3,
   mat3FromQuat,
@@ -11,10 +12,12 @@ import {
   quatFromAxisAngle,
   quatFromSpherical,
   rotateVecByQuat,
+  scaleVec3,
   slerpQuat,
   subVec3,
   transposeMat3,
 } from './orbit-math.js';
+import { recoverClearance, sweepClearance, sweepMovingBodies } from './clearance.js';
 import type {
   Camera3DState,
   CelestialBodyState,
@@ -47,34 +50,24 @@ export interface CameraFrameBasis {
   readonly halfH: number;
 }
 
-export interface GuidedTravelPlan {
-  active: boolean;
+interface GuidedTravelPlan {
   startTimeMs: number;
   durationMs: number;
   easing: TravelEasing;
-  startPos: Vec3;
   startPivot: Vec3;
   startOrientation: Quat;
   startFovDeg: number;
   endBodyId: string | null;
-  /** Destination camera offset relative to `endBodyId` (or absolute world position when `endBodyId === null`). */
-  endOffsetOrPos: Vec3;
   /** Destination rotation pivot (absolute world position when `endBodyId === null`; otherwise live body pos). */
   endPivotFallback: Vec3;
   endOrientation: Quat;
   endFovDeg: number;
-  /** Smooth perpendicular deflection so cross-system hops curve gracefully around xensenx. */
-  arcLift: Vec3;
+  path: readonly Vec3[];
+  progress: number;
 }
 
-export interface PointerZoomResult {
-  readonly diag: PointerNavDiagnostics;
-  readonly movedDist: number;
-}
-
-const MAX_WORLD_DISTANCE = 680;
 const NEAR_PLANE = 0.12;
-const MIN_CLEARANCE_FACTOR = 1.18;
+const TRAVEL_SEGMENTS = 12;
 
 /**
  * Independent, free-space unit-quaternion 3D camera.
@@ -96,31 +89,12 @@ export class SpatialCamera {
   private inertiaActive = false;
 
   // Guided camera travel state
-  private travel: GuidedTravelPlan = {
-    active: false,
-    startTimeMs: 0,
-    durationMs: 1100,
-    easing: 'quint-in-out',
-    startPos: { x: 0, y: 0, z: 0 },
-    startPivot: { x: 0, y: 0, z: 0 },
-    startOrientation: { x: 0, y: 0, z: 0, w: 1 },
-    startFovDeg: 40,
-    endBodyId: null,
-    endOffsetOrPos: { x: 0, y: 0, z: 150 },
-    endPivotFallback: { x: 0, y: 0, z: 0 },
-    endOrientation: { x: 0, y: 0, z: 0, w: 1 },
-    endFovDeg: 40,
-    arcLift: { x: 0, y: 0, z: 0 },
-  };
-
-  // Smooth pointer-zoom session memory (prevents sudden depth jumps crossing a planet).
-  private zoomSessionMs = 0;
-  private zoomSessionRefDepth = 120;
-  private zoomSessionRay: Vec3 | null = null;
+  private travel: GuidedTravelPlan | null = null;
+  didArrive = false;
   public lastPointerDiag: PointerNavDiagnostics | null = null;
   public lastPointerWorldDest: Vec3 | null = null;
 
-  private readonly reducedMotionQuery: MediaQueryList | null;
+  readonly reducedMotionQuery: MediaQueryList | null;
 
   constructor(initial: Camera3DState, respectReducedMotion = true) {
     this.position = { ...initial.position };
@@ -135,7 +109,7 @@ export class SpatialCamera {
   }
 
   get isTraveling(): boolean {
-    return this.travel.active;
+    return this.travel !== null;
   }
 
   get isInertiaActive(): boolean {
@@ -143,7 +117,7 @@ export class SpatialCamera {
   }
 
   get isAnimating(): boolean {
-    return this.travel.active || this.inertiaActive;
+    return this.isTraveling || this.inertiaActive;
   }
 
   get prefersReducedMotion(): boolean {
@@ -288,145 +262,75 @@ export class SpatialCamera {
     };
   }
 
-  /**
-   * Translates the camera directly along the screen-to-world pointer ray.
-   * Works identically regardless of which celestial body is selected or tracked!
-   *
-   * Positive `deltaScroll` zooms OUT (moves backward along ray); negative zooms IN.
-   */
-  zoomAlongPointerRay(
+  /** Wheel and pinch preserve the bearing of the same world-space anchor. */
+  zoomAt(
     basis: CameraFrameBasis,
-    sx: number,
-    sy: number,
+    from: { x: number; y: number },
+    to: { x: number; y: number },
     deltaScroll: number,
     bodies: readonly CelestialBodyState[],
-    nowMs: number,
-    sensitivity = 1.0,
-  ): PointerZoomResult {
-    this.stopTravel();
-
-    const freshRay = this.screenRay(basis, sx, sy);
-    const resolved = this.resolveRayTarget(freshRay, bodies);
-
-    // Keep continuous scroll gestures smooth & jump-free when sweeping near planet edges.
-    let refDepth: number;
-    let rayDir: Vec3;
-    if (nowMs - this.zoomSessionMs < 360 && this.zoomSessionRay !== null) {
-      // Gently blend toward updated depth instead of snapping abruptly.
-      refDepth = this.zoomSessionRefDepth * 0.72 + resolved.refDepth * 0.28;
-      // Follow fresh pointer ray smoothly.
-      rayDir = freshRay;
-    } else {
-      refDepth = resolved.refDepth;
-      rayDir = freshRay;
-    }
-
-    this.zoomSessionMs = nowMs;
-    this.zoomSessionRefDepth = refDepth;
-    this.zoomSessionRay = rayDir;
-
-    // Exponential dolly distance along ray (smooth & reversible at every scale).
-    const rate = 0.00165 * clamp(sensitivity, 0.25, 3.0);
-    const clampedDelta = clamp(deltaScroll, -320, 320);
-    const rawStep = refDepth * (1 - Math.exp(clampedDelta * rate));
-    // Note: wheel deltaY < 0 = zoom IN (+rayDir); deltaY > 0 = zoom OUT (-rayDir).
-    const maxStep = Math.max(0.4, refDepth * 0.65);
-    const step = clamp(rawStep, -maxStep, maxStep);
-
-    this.position = {
-      x: this.position.x + rayDir.x * step,
-      y: this.position.y + rayDir.y * step,
-      z: this.position.z + rayDir.z * step,
+    options: { sensitivity?: number; movePivot?: boolean; depth?: number } = {},
+  ): number {
+    const ray = this.screenRay(basis, from.x, from.y);
+    const nextRay = from.x === to.x && from.y === to.y ? ray : this.screenRay(basis, to.x, to.y);
+    const resolved = this.resolveRayTarget(ray, bodies);
+    const depth = options.depth ?? resolved.refDepth;
+    const factor = Math.exp(clamp(deltaScroll, -320, 320) * 0.00165 * clamp(options.sensitivity ?? 1, 0.25, 3));
+    const anchor = addVec3(this.position, scaleVec3(ray, depth));
+    const pan = scaleVec3(subVec3(ray, nextRay), depth);
+    const delta = addVec3(pan, scaleVec3(nextRay, depth * (1 - factor)));
+    const fraction = this.moveTo(addVec3(this.position, delta), bodies);
+    if (options.movePivot) this.pivot = addVec3(this.pivot, scaleVec3(pan, fraction));
+    this.lastPointerDiag = {
+      ...resolved,
+      refDepth: depth,
+      screenX: Math.round(to.x),
+      screenY: Math.round(to.y),
+      rayDir: nextRay,
+      lastStepDist: depth * (1 - factor) * fraction,
     };
-
-    this.enforceClearance(bodies);
-    // Keep session depth coherent after moving forward/backward.
-    this.zoomSessionRefDepth = clamp(this.zoomSessionRefDepth - step, 1.8, 360);
-
-    const diag: PointerNavDiagnostics = {
-      screenX: Math.round(sx),
-      screenY: Math.round(sy),
-      rayDir,
-      hitSource: resolved.hitSource,
-      hitBodyId: resolved.hitBodyId,
-      refDepth,
-      lastStepDist: step,
-    };
-    this.lastPointerDiag = diag;
-    this.lastPointerWorldDest = {
-      x: this.position.x + rayDir.x * Math.max(2, refDepth - step),
-      y: this.position.y + rayDir.y * Math.max(2, refDepth - step),
-      z: this.position.z + rayDir.z * Math.max(2, refDepth - step),
-    };
-
-    return { diag, movedDist: Math.abs(step) };
+    this.lastPointerWorldDest = anchor;
+    return fraction === 1 ? depth * factor : Math.max(NEAR_PLANE, dotVec3(subVec3(anchor, this.position), nextRay));
   }
 
-  /** Rotates camera look orientation freely in its own local space (head-turn / steering). */
-  lookBy(deltaYawRad: number, deltaPitchRad: number): void {
-    this.stopTravel();
-    const qYaw = quatFromAxisAngle({ x: 0, y: 1, z: 0 }, deltaYawRad);
-    const qPitch = quatFromAxisAngle({ x: 1, y: 0, z: 0 }, deltaPitchRad);
-    this.orientation = normalizeQuat(mulQuat(this.orientation, mulQuat(qYaw, qPitch)));
-  }
-
-  /**
-   * Orbits camera position & orientation smoothly around an explicit tracked body center.
-   * Only invoked when the user has explicitly engaged body-relative tracking mode!
-   */
-  orbitAround(
-    center: Vec3,
-    deltaYawRad: number,
-    deltaPitchRad: number,
-    bodies: readonly CelestialBodyState[],
-  ): void {
-    this.stopTravel();
+  /** Apply the same world rotation to the existing pivot offset and camera basis. */
+  orbitAround(center: Vec3, deltaYawRad: number, deltaPitchRad: number, bodies: readonly CelestialBodyState[]): void {
+    if (!Number.isFinite(deltaYawRad) || !Number.isFinite(deltaPitchRad)) return;
+    const angle = Math.hypot(deltaYawRad, deltaPitchRad);
+    if (angle === 0) return;
+    const scale = Math.min(1, 0.6 / angle);
+    const yaw = quatFromAxisAngle({ x: 0, y: 1, z: 0 }, deltaYawRad * scale);
+    const pitch = quatFromAxisAngle({ x: 1, y: 0, z: 0 }, deltaPitchRad * scale);
+    const old = this.orientation;
+    const next = normalizeQuat(mulQuat(old, mulQuat(yaw, pitch)));
     const offset = subVec3(this.position, center);
-    const dist = Math.max(0.5, lenVec3(offset));
+    const local = rotateVecByQuat({ x: -old.x, y: -old.y, z: -old.z, w: old.w }, offset);
+    const rotated = rotateVecByQuat(next, local);
+    const end = addVec3(center, rotated);
+    let fraction = sweepClearance(this.position, end, bodies);
 
-    const qYaw = quatFromAxisAngle({ x: 0, y: 1, z: 0 }, deltaYawRad);
-    const qPitch = quatFromAxisAngle({ x: 1, y: 0, z: 0 }, deltaPitchRad);
-    this.orientation = normalizeQuat(mulQuat(this.orientation, mulQuat(qYaw, qPitch)));
+    if (fraction < 1) {
+      // At minimum dolly distance the orbit chord can cut the pivot body's
+      // clearance sphere. Use the intersection of the endpoint tangents.
+      const radiusSquared = dotVec3(offset, offset);
+      const denominator = radiusSquared + dotVec3(offset, rotated);
+      if (denominator > 0 && bodies.some(({ orbitalPosition: p }) => p.x === center.x && p.y === center.y && p.z === center.z)) {
+        const tangent = addVec3(center, scaleVec3(addVec3(offset, rotated), radiusSquared / denominator));
+        if (sweepClearance(this.position, tangent, bodies) === 1 && sweepClearance(tangent, end, bodies) === 1) {
+          fraction = 1;
+        }
+      }
+    }
 
-    const back = rotateVecByQuat(this.orientation, { x: 0, y: 0, z: 1 });
-    this.position = {
-      x: center.x + back.x * dist,
-      y: center.y + back.y * dist,
-      z: center.z + back.z * dist,
-    };
-    this.enforceClearance(bodies);
+    this.position = lerpVec3(this.position, end, fraction);
+    this.orientation = slerpQuat(old, next, fraction);
   }
 
-  /** Translates camera (and optionally rotation pivot together) in camera-local axes. */
-  translateLocal(
-    rightAmt: number,
-    upAmt: number,
-    forwardAmt: number,
-    bodies: readonly CelestialBodyState[],
-    movePivot = true,
-  ): void {
-    this.stopTravel();
-    const right = rotateVecByQuat(this.orientation, { x: 1, y: 0, z: 0 });
-    const up = rotateVecByQuat(this.orientation, { x: 0, y: 1, z: 0 });
-    const forward = rotateVecByQuat(this.orientation, { x: 0, y: 0, z: -1 });
-
-    const dx = right.x * rightAmt + up.x * upAmt + forward.x * forwardAmt;
-    const dy = right.y * rightAmt + up.y * upAmt + forward.y * forwardAmt;
-    const dz = right.z * rightAmt + up.z * upAmt + forward.z * forwardAmt;
-
-    this.position = {
-      x: this.position.x + dx,
-      y: this.position.y + dy,
-      z: this.position.z + dz,
-    };
-    if (movePivot) {
-      this.pivot = {
-        x: this.pivot.x + dx,
-        y: this.pivot.y + dy,
-        z: this.pivot.z + dz,
-      };
-    }
-    this.enforceClearance(bodies);
+  /** Translates camera and, optionally, its pivot in camera-local axes. */
+  translateLocal(right: number, up: number, forward: number, bodies: readonly CelestialBodyState[], movePivot = true): void {
+    const delta = rotateVecByQuat(this.orientation, { x: right, y: up, z: -forward });
+    const fraction = this.moveTo(addVec3(this.position, delta), bodies);
+    if (movePivot) this.pivot = addVec3(this.pivot, scaleVec3(delta, fraction));
   }
 
   /** Pans camera AND pivot together in the screen-aligned (right, up) plane. */
@@ -437,7 +341,6 @@ export class SpatialCamera {
     bodies: readonly CelestialBodyState[],
     sensitivity = 1.0,
   ): void {
-    this.stopTravel();
     const pivotDist = Math.hypot(
       this.position.x - this.pivot.x,
       this.position.y - this.pivot.y,
@@ -449,49 +352,34 @@ export class SpatialCamera {
     this.translateLocal(-dxPx * worldPerPx, dyPx * worldPerPx, 0, bodies, true);
   }
 
-  /** Sets spherical orientation around current pivot (or origin when `aroundOrigin` is true). */
-  setSphericalAroundPivot(azimuthDeg: number, elevationDeg: number, dist?: number, aroundOrigin = false): void {
-    this.stopTravel();
-    this.stopInertia();
-    const center = aroundOrigin ? { x: 0, y: 0, z: 0 } : this.pivot;
-    if (aroundOrigin) this.pivot = { x: 0, y: 0, z: 0 };
-    const d = dist ?? Math.max(2.5, Math.hypot(this.position.x - center.x, this.position.y - center.y, this.position.z - center.z));
+  setSphericalAroundPivot(azimuthDeg: number, elevationDeg: number, bodies: readonly CelestialBodyState[], dist?: number): void {
+    const distance = dist ?? lenVec3(subVec3(this.position, this.pivot));
+    if (![azimuthDeg, elevationDeg, distance].every(Number.isFinite) || distance < 0) return;
     this.orientation = quatFromSpherical(azimuthDeg * DEG_TO_RAD, elevationDeg * DEG_TO_RAD);
     const back = rotateVecByQuat(this.orientation, { x: 0, y: 0, z: 1 });
-    this.position = {
-      x: center.x + back.x * d,
-      y: center.y + back.y * d,
-      z: center.z + back.z * d,
-    };
+    this.moveTo(addVec3(this.pivot, scaleVec3(back, distance)), bodies);
   }
 
-  /** Ensures the camera never penetrates any celestial surface or escapes numerical precision bounds. */
-  enforceClearance(bodies: readonly CelestialBodyState[]): void {
-    for (let i = 0; i < bodies.length; i++) {
-      const b = bodies[i];
-      const dx = this.position.x - b.orbitalPosition.x;
-      const dy = this.position.y - b.orbitalPosition.y;
-      const dz = this.position.z - b.orbitalPosition.z;
-      const dist = Math.hypot(dx, dy, dz);
-      const minR = b.relativeRadius * MIN_CLEARANCE_FACTOR;
-      if (dist < minR) {
-        const n = dist > 1e-6 ? { x: dx / dist, y: dy / dist, z: dz / dist } : { x: 0, y: 0, z: 1 };
-        this.position = {
-          x: b.orbitalPosition.x + n.x * minR,
-          y: b.orbitalPosition.y + n.y * minR,
-          z: b.orbitalPosition.z + n.z * minR,
-        };
-      }
-    }
+  moveTo(end: Vec3, bodies: readonly CelestialBodyState[]): number {
+    // Reject malformed developer positions before they can poison the pose.
+    if (!(Math.abs(end.x) <= 1e9 && Math.abs(end.y) <= 1e9 && Math.abs(end.z) <= 1e9)) return 0;
+    const fraction = sweepClearance(this.position, end, bodies);
+    this.position = lerpVec3(this.position, end, fraction);
+    return fraction;
+  }
 
-    const rWorld = Math.hypot(this.position.x, this.position.y, this.position.z);
-    if (rWorld > MAX_WORLD_DISTANCE) {
-      const s = MAX_WORLD_DISTANCE / rWorld;
-      this.position = {
-        x: this.position.x * s,
-        y: this.position.y * s,
-        z: this.position.z * s,
-      };
+  syncClearance(previous: readonly CelestialBodyState[], current: readonly CelestialBodyState[], carry?: Vec3): void {
+    if (previous.length === 0) {
+      this.position = recoverClearance(this.position, current);
+    } else if (previous[0].timestampUtcMs !== current[0].timestampUtcMs) {
+      // After a long pause, the scene jumps directly to its current UTC state.
+      const elapsed = Math.abs(current[0].timestampUtcMs - previous[0].timestampUtcMs) / 1000;
+      const end = carry ? addVec3(this.position, carry) : this.position;
+      const shortestPeriod = Math.min(...current.filter(body => body.orbitalPeriodSeconds > 0).map(body => body.orbitalPeriodSeconds));
+      const canSweep = elapsed <= Math.min(120, shortestPeriod / 100);
+      this.position = canSweep
+        ? sweepMovingBodies(this.position, end, previous, current)
+        : recoverClearance(this.position, current);
     }
   }
 
@@ -513,137 +401,111 @@ export class SpatialCamera {
   }
 
   stopTravel(): void {
-    this.travel.active = false;
+    this.travel = null;
   }
 
-  /**
-   * Starts a smooth, interruptible guided camera journey in continuous 3D world space.
-   * When `endBodyId` is provided, `endOffsetOrPos` is treated as an offset relative to the
-   * moving body's live world position so arrival is always exact.
-   */
   startTravel(options: {
     nowMs: number;
     durationMs: number;
     easing: TravelEasing;
     endBodyId: string | null;
-    endOffsetOrPos: Vec3;
     resolvedEndPos: Vec3;
     endPivot: Vec3;
     endOrientation: Quat;
     endFovDeg: number;
     avoidStarRadius?: number;
-  }): boolean {
+  }, bodies: readonly CelestialBodyState[]): void {
     this.stopInertia();
-
-    if (this.prefersReducedMotion || options.durationMs <= 0) {
-      this.travel.active = false;
-      this.position = { ...options.resolvedEndPos };
-      this.pivot = { ...options.endPivot };
-      this.orientation = normalizeQuat(options.endOrientation);
-      this.fovDeg = options.endFovDeg;
-      return false;
+    this.didArrive = false;
+    const end = options.resolvedEndPos;
+    const chord = subVec3(end, this.position);
+    const chordLength = lenVec3(chord);
+    const side = normalizeVec3(chord.z, 0, -chord.x);
+    const lifts: Vec3[] = [];
+    if (chordLength > 10 && options.endBodyId !== 'xensenx') {
+      const nearest = clamp(-dotVec3(this.position, chord) / chordLength ** 2, 0, 1);
+      const distance = lenVec3(lerpVec3(this.position, end, nearest));
+      const avoidRadius = options.avoidStarRadius ?? 6.8;
+      if (distance < avoidRadius) {
+        const magnitude = (avoidRadius - distance) * 1.5 + 3.5;
+        lifts.push({ x: -side.x * magnitude, y: Math.min(8, magnitude * 0.45), z: -side.z * magnitude });
+      }
     }
+    lifts.push({ x: 0, y: 0, z: 0 });
+    const detour = Math.max(8, Math.min(45, chordLength * 0.65));
+    lifts.push({ x: 0, y: detour, z: 0 }, { x: 0, y: -detour, z: 0 }, scaleVec3(side, detour), scaleVec3(side, -detour));
 
-    // Gentle perpendicular detour when the flight path passes close through the central star.
-    let arcLift: Vec3 = { x: 0, y: 0, z: 0 };
-    const chord = subVec3(options.resolvedEndPos, this.position);
-    const chordLen = lenVec3(chord);
-    const avoidR = options.avoidStarRadius ?? 6.8;
-    if (chordLen > 10 && options.endBodyId !== 'xensenx') {
-      const inv = 1 / chordLen;
-      const dx = chord.x * inv;
-      const dy = chord.y * inv;
-      const dz = chord.z * inv;
-      const tClosest = clamp(-(this.position.x * dx + this.position.y * dy + this.position.z * dz), 0, chordLen);
-      const cx = this.position.x + dx * tClosest;
-      const cy = this.position.y + dy * tClosest;
-      const cz = this.position.z + dz * tClosest;
-      const dStar = Math.hypot(cx, cy, cz);
-      if (dStar < avoidR) {
-        const upAxis: Vec3 = { x: 0, y: 1, z: 0 };
-        let side = crossVec3({ x: dx, y: dy, z: dz }, upAxis);
-        const sLen = lenVec3(side);
-        side = sLen > 0.1 ? { x: side.x / sLen, y: side.y / sLen, z: side.z / sLen } : upAxis;
-        const mag = (avoidR - dStar) * 1.5 + 3.5;
-        arcLift = {
-          x: side.x * mag,
-          y: Math.min(8, mag * 0.45),
-          z: side.z * mag,
-        };
+    let path: Vec3[] = [this.position, end];
+    for (const lift of lifts) {
+      const segments = lenVec3(lift) === 0 ? 1 : TRAVEL_SEGMENTS;
+      const candidate = [this.position];
+      for (let i = 1; i <= segments; i++) {
+        const t = i / segments;
+        candidate.push(addVec3(lerpVec3(this.position, end, t), scaleVec3(lift, 4 * t * (1 - t))));
+      }
+      if (candidate.slice(1).every((point, i) => sweepClearance(candidate[i], point, bodies) === 1)) {
+        path = candidate;
+        break;
       }
     }
 
     this.travel = {
-      active: true,
       startTimeMs: options.nowMs,
       durationMs: options.durationMs,
       easing: options.easing,
-      startPos: { ...this.position },
-      startPivot: { ...this.pivot },
-      startOrientation: { ...this.orientation },
+      startPivot: this.pivot,
+      startOrientation: this.orientation,
       startFovDeg: this.fovDeg,
       endBodyId: options.endBodyId,
-      endOffsetOrPos: { ...options.endOffsetOrPos },
-      endPivotFallback: { ...options.endPivot },
+      endPivotFallback: options.endPivot,
       endOrientation: normalizeQuat(options.endOrientation),
       endFovDeg: options.endFovDeg,
-      arcLift,
+      path,
+      progress: 0,
     };
-    return true;
+    if (this.prefersReducedMotion || options.durationMs <= 0) this.advanceTravel(1, bodies);
   }
 
-  /** Advances active guided travel and/or inertial orbital motion around the current pivot. */
-  step(
-    nowMs: number,
-    dtSec: number,
-    bodies: readonly CelestialBodyState[],
-    inertiaDecaySeconds = 0.28,
-  ): boolean {
+  private advanceTravel(progress: number, bodies: readonly CelestialBodyState[]): boolean {
+    const travel = this.travel!;
+    const pivot = bodies.find(body => body.id === travel.endBodyId)?.orbitalPosition ?? travel.endPivotFallback;
+    const drift = subVec3(pivot, travel.endPivotFallback);
+    const count = travel.path.length - 1;
+    let reached = travel.progress;
+    // Sweep each traversed segment even when a frame skips waypoints or a
+    // reduced-motion jump completes the entire route on the input event.
+    while (reached < progress) {
+      const index = Math.min(count - 1, Math.floor(reached * count + 1e-10));
+      const next = Math.min(progress, (index + 1) / count);
+      const point = lerpVec3(travel.path[index], travel.path[index + 1], next * count - index);
+      const fraction = this.moveTo(addVec3(point, scaleVec3(drift, next)), bodies);
+      reached += (next - reached) * fraction;
+      if (fraction < 1) {
+        this.stopTravel();
+        break;
+      }
+      reached = next;
+    }
+    this.pivot = lerpVec3(travel.startPivot, pivot, reached);
+    this.orientation = slerpQuat(travel.startOrientation, travel.endOrientation, reached);
+    this.fovDeg = travel.startFovDeg + (travel.endFovDeg - travel.startFovDeg) * reached;
+    travel.progress = reached;
+    if (reached === 1) {
+      this.didArrive = true;
+      this.stopTravel();
+    }
+    return this.isTraveling;
+  }
+
+  /** Advances guided travel or inertial orbit around the current pivot. */
+  step(nowMs: number, dtSec: number, bodies: readonly CelestialBodyState[], inertiaDecaySeconds = 0.28): boolean {
     let keepGoing = false;
     const dt = Math.min(dtSec, 0.05);
-
-    if (this.travel.active) {
-      const tr = this.travel;
-      const raw = clamp((nowMs - tr.startTimeMs) / Math.max(1, tr.durationMs), 0, 1);
-      const t = applyEasing(raw, tr.easing);
-
-      let endPos = tr.endOffsetOrPos;
-      let endPivot = tr.endPivotFallback;
-      if (tr.endBodyId) {
-        const b = bodies.find((x) => x.id === tr.endBodyId);
-        if (b) {
-          endPivot = b.orbitalPosition;
-          endPos = {
-            x: b.orbitalPosition.x + tr.endOffsetOrPos.x,
-            y: b.orbitalPosition.y + tr.endOffsetOrPos.y,
-            z: b.orbitalPosition.z + tr.endOffsetOrPos.z,
-          };
-        }
-      }
-
-      const bump = 4 * t * (1 - t);
-      const basePos = lerpVec3(tr.startPos, endPos, t);
-      this.position = {
-        x: basePos.x + tr.arcLift.x * bump,
-        y: basePos.y + tr.arcLift.y * bump,
-        z: basePos.z + tr.arcLift.z * bump,
-      };
-      this.pivot = lerpVec3(tr.startPivot, endPivot, t);
-      this.orientation = slerpQuat(tr.startOrientation, tr.endOrientation, t);
-      this.fovDeg = tr.startFovDeg + (tr.endFovDeg - tr.startFovDeg) * t;
-      this.enforceClearance(bodies);
-
-      if (raw >= 1) {
-        this.travel.active = false;
-        this.position = { ...endPos };
-        this.pivot = { ...endPivot };
-        this.orientation = tr.endOrientation;
-        this.fovDeg = tr.endFovDeg;
-      } else {
-        keepGoing = true;
-      }
-      return keepGoing;
+    if (this.travel) {
+      const raw = this.prefersReducedMotion ? 1 : clamp((nowMs - this.travel.startTimeMs) / Math.max(1, this.travel.durationMs), 0, 1);
+      return this.advanceTravel(Math.max(this.travel.progress, applyEasing(raw, this.travel.easing)), bodies);
     }
+    if (this.prefersReducedMotion) this.stopInertia();
 
     if (this.inertiaActive) {
       const decay = Math.exp(-dt / clamp(inertiaDecaySeconds, 0.06, 1.0));

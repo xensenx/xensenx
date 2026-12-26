@@ -521,8 +521,6 @@ export interface SolarTuningOverrides {
   lod?: Partial<LodConfig>;
   travel?: Partial<TravelConfig>;
   surfaceDetail?: Partial<SurfaceDetailConfig>;
-  /** Developer-only experimental free navigation (pointer-directed zoom & free pan). Default: false. */
-  experimentalFreeCamera?: boolean;
   rotationSensitivity?: number;
   panSensitivity?: number;
   zoomSensitivity?: number;
@@ -593,6 +591,8 @@ export interface SolarSystemStateSnapshot {
   readonly selectedBodyId: string | null;
   readonly trackedBodyId: string | null;
   readonly focusedBodyId: string | null;
+  readonly transition: { readonly kind: 'focus'; readonly bodyId: string } | { readonly kind: 'overview' } | null;
+  readonly atOverview: boolean;
   readonly hoveredBodyId: string | null;
   readonly isTraveling: boolean;
   readonly distanceToSelected: number | null;
@@ -612,6 +612,7 @@ export interface SolarSystemStateSnapshot {
   readonly surfaceDiag: SurfaceDetailDiag | null;
   readonly bodies: readonly CelestialBodyState[];
   readonly loadingCount: number;
+  readonly failedBodyIds: readonly string[];
 }
 
 export interface SolarSystemOptions {
@@ -621,7 +622,7 @@ export interface SolarSystemOptions {
   readonly initialOverrides?: SolarTuningOverrides;
   readonly onStateChange?: (snapshot: SolarSystemStateSnapshot) => void;
   readonly onBodySelect?: (body: CelestialBodyConfig | null) => void;
-  readonly loadPlanetWorld?: (body: CelestialBodyConfig) => Promise<import('../globe/types.js').WorldData>;
+  readonly loadPlanetWorld?: (body: CelestialBodyConfig, signal: AbortSignal) => Promise<import('../globe/types.js').WorldData>;
 }
 
 export interface SolarSystemController {

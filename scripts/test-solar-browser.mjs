@@ -8,10 +8,17 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-const output = path.join(root, '.freebuff', 'solar-phase1');
+const output = process.env.SOLAR_TEST_OUTPUT || path.join(root, '.freebuff', 'solar-phase1');
 await mkdir(output, { recursive: true });
 const baseline = process.argv.includes('--baseline');
-const manifest = JSON.parse(await readFile(path.join(root, 'dist/q-manifest.json'), 'utf8'));
+const phase2Benchmark = process.argv.includes('--phase2-benchmark');
+const preview = process.env.SOLAR_PREVIEW_URL?.replace(/\/$/, '');
+const manifest = preview
+  ? await fetch(preview+'/q-manifest.json').then(response => {
+      assert.ok(response.ok, 'preview manifest is available');
+      return response.json();
+    })
+  : JSON.parse(await readFile(path.join(root, 'dist/q-manifest.json'), 'utf8'));
 const solarChunks = new Set(Object.entries(manifest.bundles).filter(([, bundle]) =>
   bundle.origins?.some(origin => origin.replaceAll('\\', '/').startsWith('src/solar-explorer/'))
 ).map(([name]) => name));
@@ -28,11 +35,12 @@ const server = createServer(async (req, res) => {
     res.end(await readFile(filename));
   } catch { res.writeHead(404); res.end('Not found'); }
 });
-await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-const site = 'http://127.0.0.1:' + server.address().port;
+if (!preview) await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+const site = preview || 'http://127.0.0.1:' + server.address().port;
 const profile = await mkdtemp(path.join(tmpdir(), 'xensenx-solar-browser-'));
 const chrome = process.env.CHROME_PATH || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
-const child = spawn(chrome, ['--headless=new','--no-first-run','--no-default-browser-check','--disable-background-networking','--disable-component-update','--disable-sync','--no-proxy-server','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1','--remote-debugging-port=0','--user-data-dir='+profile,'about:blank'], {windowsHide:true,stdio:'ignore'});
+const localOnly = preview ? [] : ['--no-proxy-server','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'];
+const child = spawn(chrome, ['--headless=new','--no-first-run','--no-default-browser-check','--disable-background-networking','--disable-component-update','--disable-sync',...localOnly,'--remote-debugging-port=0','--user-data-dir='+profile,'about:blank'], {windowsHide:true,stdio:'ignore'});
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 let socket, id = 0, pausedRequest, target;
 const pending = new Map(), requests = new Map(), errors = [];
@@ -66,7 +74,7 @@ try {
   await Promise.all(['Page','Runtime','Network','Performance'].map(key=>cdp(key+'.enable')));
   await cdp('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false});
   await cdp('Page.addScriptToEvaluateOnNewDocument',{source:`(()=>{const audit=window.__solarTest={draws:0,frames:[],long:[],first:null};const fill=CanvasRenderingContext2D.prototype.fillRect;CanvasRenderingContext2D.prototype.fillRect=function(...a){if(this.canvas.id==='solar-canvas'){audit.draws++;audit.first??=performance.now()}return fill.apply(this,a)};const raf=requestAnimationFrame.bind(window);window.requestAnimationFrame=cb=>raf(t=>{const count=audit.draws,start=performance.now();try{cb(t)}finally{if(audit.draws>count)audit.frames.push({t,d:performance.now()-start})}});new PerformanceObserver(l=>audit.long.push(...l.getEntries().map(e=>({t:e.startTime,d:e.duration})))).observe({type:'longtask',buffered:true})})()`});
-  for(const route of ['/','/about-me/','/work/'])await page(route);
+  if (!phase2Benchmark) for(const route of preview ? ['/work/'] : ['/','/about-me/','/work/'])await page(route);
   if(!baseline) {
     // Solar interaction scenarios are below, exercised only on the integrated build.
     await runExplorer();
@@ -75,7 +83,7 @@ try {
   await save();
 } catch(error) {report.failure=String(error.stack||error);await save();throw error;} finally {
   if(socket?.readyState===WebSocket.OPEN){try{await cdp('Browser.close')}catch{}socket.close()}
-  if(child.exitCode===null)child.kill();server.close();
+  if(child.exitCode===null)child.kill();if(server.listening)server.close();
 }
 
 async function runExplorer() {
@@ -105,6 +113,21 @@ async function runExplorer() {
     return {...afterward,listenersBefore,listenersAfter};
   };
   const select = id => click('[data-body-id="'+id+'"]');
+  if (preview) {
+    assert.equal(await evaluate('document.querySelectorAll("#tab-projects .project-card").length'), 3);
+    report.activation = await open();
+    assert.equal(summary().solarRequests.length, 6);
+    assert.equal(await evaluate('document.querySelectorAll("[data-solar-bodies] button").length'), 6);
+    assert.equal(await evaluate('!!document.querySelector("#dev-toggle")'), false);
+    await select('goblect');
+    await waitFor(()=>evaluate('document.querySelector("[data-solar-title]").textContent === "Goblect"'),'Goblect selected');
+    await click('[data-solar-system]');
+    await waitFor(()=>evaluate('document.querySelector("[data-solar-system]").hidden'),'overview restored');
+    report.activatedSolarRequests = summary().solarRequests;
+    report.closed = await close();
+    assert.equal(await evaluate('document.querySelectorAll("#tab-projects .project-card").length'), 3);
+    return;
+  }
   const snapshot = async (name, prefix='integrated') => {
     const png=await evaluate('document.querySelector("#solar-canvas").toDataURL("image/png").split(",")[1]');
     await writeFile(path.join(output,prefix+'-'+name+'.png'),Buffer.from(png,'base64'));
@@ -133,8 +156,41 @@ async function runExplorer() {
     while(performance.now()-start<duration){const t=(performance.now()-start)/1000;await cdp('Input.dispatchMouseEvent',{type:'mouseMoved',x:x+Math.sin(t*2)*317,y:y+Math.sin(t)*108,button:'left',buttons:1});await sleep(16)}
     await cdp('Input.dispatchMouseEvent',{type:'mouseReleased',x,y,button:'left',buttons:0,clickCount:1});
   }
-  async function wheel(count, delta) {
-    for(let i=0;i<count;i++){await cdp('Input.dispatchMouseEvent',{type:'mouseWheel',x:936,y:360,deltaX:0,deltaY:delta});await sleep(45)}
+  async function wheel(count, delta, x=936, y=360) {
+    for(let i=0;i<count;i++){await cdp('Input.dispatchMouseEvent',{type:'mouseWheel',x,y,deltaX:0,deltaY:delta});await sleep(45)}
+  }
+  if (phase2Benchmark) {
+    const profiles = [
+      { label: 'desktop', width: 1440, height: 900, deviceScaleFactor: 1, mobile: false, rate: 1 },
+      { label: 'portrait 4x CPU', width: 800, height: 1280, deviceScaleFactor: 2, mobile: true, rate: 4 },
+    ];
+    report.profiles = profiles;
+    report.browser = await cdp('Browser.getVersion');
+    for (const { label, rate, ...viewport } of profiles) {
+      await cdp('Emulation.setDeviceMetricsOverride', viewport);
+      await cdp('Emulation.setCPUThrottlingRate', { rate });
+      await navigate('/work/');
+      await evaluate('Date.now=()=>1798286400000;__solarTest.first=null');
+      await sample(label+' activation', 2500, open);
+      const x = viewport.width / 2, y = viewport.height / 2;
+      const orbit = async () => {
+        await cdp('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1 });
+        for (let i = 1; i <= 60; i++) {
+          await cdp('Input.dispatchMouseEvent', {
+            type: 'mouseMoved', x: x + Math.sin(i / 10) * 140, y: y + Math.sin(i / 18) * 65, button: 'left', buttons: 1,
+          });
+          await sleep(20);
+        }
+        await cdp('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: 1 });
+      };
+      await sample(label+' overview orbit', 2400, orbit);
+      await sample(label+' first Goblect approach', 4400, () => select('goblect'));
+      await sample(label+' warm Goblect orbit', 3200, orbit);
+      await sample(label+' centered close zoom', 3200, () => wheel(12, -270, x, y));
+      await sample(label+' close Goblect orbit', 3200, orbit);
+      await close();
+    }
+    return;
   }
   // Work tab state and browser history must survive the optional modal.
   await click('[data-tab="research"]');
@@ -217,6 +273,27 @@ async function runExplorer() {
   await cdp('Fetch.continueRequest',{requestId:pausedRequest.requestId});pausedRequest=undefined;
   await cdp('Fetch.disable');await sleep(800);
   assert.equal(await evaluate('__solarTest.draws'),afterDataset,'renderer resumed after leaving during geography import');
+  // Closing the native dialog also invalidates an in-flight geography result.
+  await enterWork();
+  await cdp('Fetch.enable',{patterns:[{urlPattern:'*'+datasetName,requestStage:'Request'}]});
+  await click('[data-solar-open]');
+  await waitFor(()=>pausedRequest,'paused geography before modal close');
+  await close();
+  const closedDraws=await evaluate('__solarTest.draws');
+  await cdp('Fetch.continueRequest',{requestId:pausedRequest.requestId});pausedRequest=undefined;
+  await cdp('Fetch.disable');await sleep(500);
+  assert.equal(await evaluate('__solarTest.draws'),closedDraws);
+  await open();await close();
+  // Failed geography leaves the explorer dismissible and a fresh page can recover.
+  await enterWork();
+  await cdp('Fetch.enable',{patterns:[{urlPattern:'*'+datasetName,requestStage:'Request'}]});
+  await click('[data-solar-open]');
+  await waitFor(()=>pausedRequest,'paused geography to fail');
+  await cdp('Fetch.failRequest',{requestId:pausedRequest.requestId,errorReason:'Failed'});pausedRequest=undefined;
+  await cdp('Fetch.disable');
+  await waitFor(()=>evaluate('document.querySelector("[data-solar-status]")?.textContent.includes("Could not load geography")'),'geography failure status');
+  await close();
+  await enterWork();await open();await close();
   // Start each interaction on the Work route and leave through browser history.
   await enterWork();await open();await select('goblect');
   await backDuring('first-planet-travel-and-generation');
@@ -243,6 +320,7 @@ async function runExplorer() {
   await cdp('Emulation.setTouchEmulationEnabled',{enabled:true});
   await sleep(300);const mobile=await open();
   assert.deepEqual(mobile.canvas,{width:1600,height:2560,css:[800,1280]});
+  assert.equal(await evaluate('document.querySelector("[data-solar-system]").hidden'),true,'portrait overview is showing a return button');
   await select('senkosh');await sleep(3200);await screen('integrated-tablet-senkosh');
   const mobileBefore=await evaluate('__solarTest.draws');
   await cdp('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:400,y:640}]});
@@ -250,6 +328,31 @@ async function runExplorer() {
   await cdp('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});await sleep(400);
   assert.ok(await evaluate('__solarTest.draws')>mobileBefore,'touch rotation did not render');
   report.mobile={canvas:mobile.canvas,drawsBefore:mobileBefore,drawsAfter:await evaluate('__solarTest.draws')};
+  await select('goblect');await sleep(3600);
+  const centerPixels = () => evaluate(`(()=>{
+    const canvas=document.querySelector('#solar-canvas');
+    const {data}=canvas.getContext('2d').getImageData(canvas.width/2-32,canvas.height/2-32,64,64);
+    return data.reduce((hash,byte)=>Math.imul(hash^byte,16777619),2166136261)>>>0;
+  })()`);
+  const beforePinch=await centerPixels();
+  const pinchPoints = spread => [{x:400-spread,y:640,id:1},{x:400+spread,y:640,id:2}];
+  await cdp('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:pinchPoints(60)});
+  for(let i=1;i<=12;i++){
+    await cdp('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:pinchPoints(60+i*6)});
+    await sleep(45);
+  }
+  await sleep(2100);
+  const duringPinch=await centerPixels();
+  assert.notEqual(duringPinch,beforePinch,'pinch did not change the focused body view');
+  await cdp('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+  await sleep(2100);
+  assert.equal(await centerPixels(),duringPinch,'releasing the pinch changed the settled view');
+  await cdp('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:400,y:640,id:3}]});
+  await cdp('Input.dispatchTouchEvent',{type:'touchCancel',touchPoints:[]});
+  await sleep(1400);
+  assert.equal(await centerPixels(),duringPinch,'touch cancellation changed the view');
+  report.mobile.pinchHeldOnRelease=true;
+  report.mobile.cancelPreservedView=true;
   await close();
   await cdp('Emulation.setTouchEmulationEnabled',{enabled:false});
   await cdp('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false});
