@@ -6,7 +6,7 @@
     "dev": "vite --host 0.0.0.0",
     "build.client": "vite build",
     "build.server": "vite build -c adapters/static/vite.config.ts",
-    "build": "npm run build.client && npm run build.server && node scripts/build-dictionary-predictive.mjs",
+    "build": "npm run build.client && npm run build.server && node scripts/publish-route-data.mjs && node scripts/build-dictionary-predictive.mjs",
     "preview": "vite preview --host 0.0.0.0"
   },
   "dependencies": {

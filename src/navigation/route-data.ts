@@ -1,0 +1,100 @@
+declare const __SITE_BUILD__: string;
+
+const MAX_ENTRIES = 32;
+const MAX_PENDING = 4;
+const MAX_BYTES = 64 * 1024;
+const VERSION_INTERVAL = 5 * 60_000;
+const RETRY_INTERVAL = 30_000;
+
+const ready = new Map<string, string>();
+const pending = new Map<string, { controller: AbortController; promise: Promise<string> }>();
+let retainedBytes = 0;
+let checkAfter = Date.now() + VERSION_INTERVAL;
+let checking: Promise<void> | undefined;
+let deploymentChanged = false;
+
+export class DocumentNavigationRequired extends Error {}
+
+async function checkDeployment() {
+  if (deploymentChanged) throw new DocumentNavigationRequired();
+  if (checking) return checking;
+  if (Date.now() < checkAfter || !navigator.onLine) return;
+  checking = (async () => {
+    try {
+      const response = await fetch('/site-version.json', {
+        cache: 'no-cache', redirect: 'error', signal: AbortSignal.timeout(3500),
+      });
+      if (response.ok && response.headers.get('content-type')?.includes('application/json')) {
+        const { build } = await response.json();
+        if (typeof build === 'string' && build !== __SITE_BUILD__) {
+          deploymentChanged = true;
+          ready.clear();
+          retainedBytes = 0;
+          for (const { controller } of pending.values()) controller.abort();
+          throw new DocumentNavigationRequired();
+        }
+        if (build === __SITE_BUILD__) {
+          checkAfter = Date.now() + VERSION_INTERVAL;
+          return;
+        }
+      }
+    } catch (error) {
+      if (error instanceof DocumentNavigationRequired) throw error;
+    }
+    // An unavailable marker cannot make matching, build-scoped data incompatible.
+    checkAfter = Date.now() + RETRY_INTERVAL;
+  })().finally(() => { checking = undefined; });
+  return checking;
+}
+
+export const routePath = (pathname: string) => pathname.endsWith('/') ? pathname : `${pathname}/`;
+
+export async function readStaticRouteData(url: URL, speculative = false): Promise<string> {
+  if (url.origin !== location.origin || deploymentChanged) throw new DocumentNavigationRequired();
+  if (!speculative) await checkDeployment();
+  const path = routePath(url.pathname);
+  const cached = ready.get(path);
+  if (cached !== undefined) {
+    ready.delete(path);
+    ready.set(path, cached);
+    return cached;
+  }
+  const existing = pending.get(path);
+  if (existing) return existing.promise;
+  if (pending.size >= MAX_PENDING) {
+    if (speculative) throw new Error('Navigation requests are in progress');
+    const oldest = pending.keys().next().value!;
+    pending.get(oldest)!.controller.abort();
+    pending.delete(oldest);
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12_000);
+  const promise = (async () => {
+    const response = await fetch(`/route-data/${__SITE_BUILD__}${path}q-data.json`, {
+      cache: 'force-cache', redirect: 'error', signal: controller.signal,
+      priority: speculative ? 'low' : 'high',
+    });
+    if (response.status === 404 || response.status === 410) throw new DocumentNavigationRequired();
+    if (!response.ok) throw new Error(`Route request failed (${response.status})`);
+    if (!response.headers.get('content-type')?.includes('application/json')) throw new DocumentNavigationRequired();
+    const data = await response.text();
+    // UTF-16 storage is bounded even if a future static route includes non-ASCII text.
+    const bytes = data.length * 2;
+    if (bytes <= MAX_BYTES && !deploymentChanged) {
+      while (ready.size >= MAX_ENTRIES || retainedBytes + bytes > MAX_BYTES) {
+        const oldest = ready.keys().next().value!;
+        retainedBytes -= ready.get(oldest)!.length * 2;
+        ready.delete(oldest);
+      }
+      ready.set(path, data);
+      retainedBytes += bytes;
+    }
+    return data;
+  })().finally(() => {
+    clearTimeout(timeout);
+    if (pending.get(path)?.controller === controller) pending.delete(path);
+  });
+  pending.set(path, { controller, promise });
+  return promise;
+}

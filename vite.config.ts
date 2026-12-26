@@ -1,6 +1,9 @@
 import { defineConfig } from 'vite';
 import { qwikCity } from '@builder.io/qwik-city/vite';
 import { qwikVite } from '@builder.io/qwik/optimizer';
+import { qwikStaticNavigation } from './build-tools/qwik-static-navigation';
+import { siteRouteBundleGraph } from './build-tools/route-bundle-graph';
+import { siteBuildVersion } from './scripts/site-build-version.mjs';
 
 const stripDevRequestEvent = {
   name: 'qwik-dev-request-event',
@@ -31,14 +34,19 @@ const stripDevRequestEvent = {
   },
 };
 
-export default defineConfig(() => ({
-  plugins: [qwikCity({ trailingSlash: true }), stripDevRequestEvent, qwikVite()],
-  resolve: {
-    extensions: ['.ts', '.tsx', '.js', '.jsx', '.json'],
-  },
-  server: {
-    headers: {
-      'Cache-Control': 'no-cache',
+export default defineConfig(({ command }) => {
+  const build = command === 'build' ? siteBuildVersion() : 'dev';
+  return {
+    define: { __SITE_BUILD__: JSON.stringify(build) },
+    plugins: [
+      qwikCity({ trailingSlash: true }), stripDevRequestEvent,
+      qwikStaticNavigation(build), qwikVite(), siteRouteBundleGraph(),
+    ],
+    resolve: {
+      extensions: ['.ts', '.tsx', '.js', '.jsx', '.json'],
     },
-  },
-}));
+    server: {
+      headers: { 'Cache-Control': 'no-cache' },
+    },
+  };
+});

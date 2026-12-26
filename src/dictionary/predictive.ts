@@ -285,12 +285,18 @@ export function watchPrefetch(root: HTMLElement, local: LocalDictionary, pathnam
       anchor.hasAttribute('download') || (anchor.target && anchor.target !== '_self')) return;
     const destination = new URL(anchor.href, location.href);
     if (destination.origin !== location.origin || (destination.pathname === location.pathname && destination.search === location.search)) return;
+    pauseForNavigation();
+  };
+  const pauseForNavigation = () => {
     // Capture the navigation intent before the router begins fetching its data.
     // Only speculative subscriptions are released; foreground consumers retain
     // an in-flight resource through the dictionary's subscriber-aware pool.
     navigating = true;
     cancelScheduled();
     for (const controller of active) controller.abort();
+  };
+  const onPopState = () => {
+    if (location.pathname.replace(/\/+$/, '') !== pathname.replace(/\/+$/, '')) pauseForNavigation();
   };
   window.addEventListener('load', onLoad, { once: true });
   window.addEventListener('online', onPolicy);
@@ -300,6 +306,7 @@ export function watchPrefetch(root: HTMLElement, local: LocalDictionary, pathnam
   document.addEventListener('pointerdown', onInteraction, true);
   document.addEventListener('keydown', onInteraction, true);
   document.addEventListener('click', onNavigate, true);
+  window.addEventListener('popstate', onPopState);
   schedule();
   return () => {
     stopped = true;
@@ -314,5 +321,6 @@ export function watchPrefetch(root: HTMLElement, local: LocalDictionary, pathnam
     document.removeEventListener('pointerdown', onInteraction, true);
     document.removeEventListener('keydown', onInteraction, true);
     document.removeEventListener('click', onNavigate, true);
+    window.removeEventListener('popstate', onPopState);
   };
 }
