@@ -458,11 +458,49 @@ async function runExplorer() {
   await waitFor(()=>evaluate('window.__solar && __solar.getState().loadingCount===0'),'reference prototype');
   await sleep(500);await snapshot('overview','reference');
   for(const body of ['goblect',...ids]){await evaluate('__solar.focusBody('+JSON.stringify(body)+')');await sleep(3800);await snapshot(body,'reference')}
+  async function compareImages(a, b) {
+    if (a === b) return {exact:true,meanAbsoluteChannelDifference:0,differingPixels:0};
+    const { result: { objectId } } = await cdp('Runtime.evaluate', { expression: 'globalThis' });
+    try {
+      const result = await cdp('Runtime.callFunctionOn', {
+        objectId,
+        functionDeclaration: `async function(a, b) {
+          const image = async data => {
+            const i = new Image();
+            i.src = 'data:image/png;base64,' + data;
+            await i.decode();
+            const c = document.createElement('canvas');
+            c.width = i.width;
+            c.height = i.height;
+            const ctx = c.getContext('2d');
+            ctx.drawImage(i, 0, 0);
+            return ctx.getImageData(0, 0, c.width, c.height);
+          };
+          const first = await image(a), second = await image(b);
+          let changed = 0, sum = 0;
+          for (let i = 0; i < first.data.length; i += 4) {
+            let pixel = 0;
+            for (let c = 0; c < 3; c++) pixel += Math.abs(first.data[i+c] - second.data[i+c]);
+            if (pixel) changed++;
+            sum += pixel;
+          }
+          return {exact:false,meanAbsoluteChannelDifference:sum/(first.width*first.height*3),differingPixels:changed,total:first.width*first.height};
+        }`,
+        arguments: [{ value: a }, { value: b }],
+        returnByValue: true,
+        awaitPromise: true,
+      });
+      if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
+      return result.result.value;
+    } finally {
+      await cdp('Runtime.releaseObject', { objectId });
+    }
+  }
   report.parity=[];
   for(const name of ['overview','goblect',...ids]){
     const a=(await readFile(path.join(output,'integrated-'+name+'.png'))).toString('base64');
     const b=(await readFile(path.join(output,'reference-'+name+'.png'))).toString('base64');
-    const diff= a===b?{exact:true,meanAbsoluteChannelDifference:0,differingPixels:0}:await evaluate(`(async()=>{const image=async data=>{const i=new Image();i.src='data:image/png;base64,'+data;await i.decode();const c=document.createElement('canvas');c.width=i.width;c.height=i.height;const ctx=c.getContext('2d');ctx.drawImage(i,0,0);return ctx.getImageData(0,0,c.width,c.height)};const a=await image(${JSON.stringify(a)}),b=await image(${JSON.stringify(b)});let changed=0,sum=0;for(let i=0;i<a.data.length;i+=4){let pixel=0;for(let c=0;c<3;c++)pixel+=Math.abs(a.data[i+c]-b.data[i+c]);if(pixel)changed++;sum+=pixel}return {exact:false,meanAbsoluteChannelDifference:sum/(a.width*a.height*3),differingPixels:changed,total:a.width*a.height}})()`);
+    const diff = await compareImages(a, b);
     report.parity.push({name,...diff});console.log('parity',name,diff);
     assert.ok(diff.meanAbsoluteChannelDifference<1.5,'substantial visual difference: '+name);
   }
