@@ -44,6 +44,8 @@ const DRAG_CLICK_THRESHOLD_PX = 6;
 const VELOCITY_SMOOTHING = 0.6;
 const MAX_SAMPLE_IDLE_MS = 80;
 const BODY_SYNC_INTERVAL_MS = 60_000;
+const SETTLE_DELAY_MS = 90;
+const MAX_CANVAS_PIXELS = 8 * 1024 * 1024;
 
 interface PointerSample {
   x: number;
@@ -149,6 +151,8 @@ export function createSolarSystem(
   let cssHeight = 0;
   let dpr = 1;
   let lastRenderCostMs = 0;
+  let lastDirectMotion = -Infinity;
+  let settleTimer: ReturnType<typeof setTimeout> | undefined;
 
   let rafId = 0;
   let lastFrameMs = 0;
@@ -256,6 +260,7 @@ export function createSolarSystem(
   };
 
   const explore = (free: boolean): boolean => {
+    lastDirectMotion = performance.now();
     const changed = interruptMotion() || atOverview || (free && pivotSource !== 'free');
     atOverview = false;
     if (free) detachTracking();
@@ -289,8 +294,14 @@ export function createSolarSystem(
     if (tracked) camera.pivot = tracked.orbitalPosition;
   };
 
+  const cancelSettleTimer = (): void => {
+    if (settleTimer !== undefined) clearTimeout(settleTimer);
+    settleTimer = undefined;
+  };
+
   const scheduleFrame = (): void => {
     if (destroyed || isHidden || rafId !== 0) return;
+    cancelSettleTimer();
     rafId = requestAnimationFrame(tick);
   };
 
@@ -333,7 +344,7 @@ export function createSolarSystem(
     const rect = canvas.getBoundingClientRect();
     const w = Math.max(1, Math.round(rect.width));
     const h = Math.max(1, Math.round(rect.height));
-    const nextDpr = Math.min(maxDpr, Math.max(1, window.devicePixelRatio || 1));
+    const nextDpr = Math.min(maxDpr, Math.max(1, window.devicePixelRatio || 1), Math.sqrt(MAX_CANVAS_PIXELS / (w * h)));
     const changed = w !== cssWidth || h !== cssHeight || nextDpr !== dpr;
     if (!changed) return false;
 
@@ -475,15 +486,18 @@ export function createSolarSystem(
         orbitFadeScale: computeOrbitFadeScale(),
         bodyOverrides: overrides.bodies,
         surfaceDetail: { ...DEFAULT_SURFACE_DETAIL, ...(overrides.surfaceDetail ?? {}) },
-        nowMs,
+        moving: keepGoing || nowMs - lastDirectMotion < SETTLE_DELAY_MS,
+        prepareBodyId: transition?.kind === 'focus' ? transition.bodyId : undefined,
       },
     );
 
     drawNavGizmos(basis);
+    active.surface.finishFrame(renderStart);
+    const skyPending = active.sky.refine(active.surface.budget);
 
     lastRenderCostMs = Number((performance.now() - renderStart).toFixed(2));
     if (settled) emitState();
-    return keepGoing || active.surface.needsMoreWork;
+    return keepGoing || active.surface.needsMoreWork || skyPending;
   };
 
   const tick = (nowMs: number): void => {
@@ -491,6 +505,9 @@ export function createSolarSystem(
     if (destroyed || isHidden) return;
     if (drawFrame(nowMs)) {
       scheduleFrame();
+    } else if (!destroyed && !isHidden && renderers?.surface.needsSettledView && rafId === 0) {
+      cancelSettleTimer();
+      settleTimer = setTimeout(scheduleFrame, Math.max(1, lastDirectMotion + SETTLE_DELAY_MS - performance.now()));
     }
   };
 
@@ -892,6 +909,7 @@ export function createSolarSystem(
   const handleVisibilityChange = (): void => {
     isHidden = document.hidden;
     if (isHidden) {
+      cancelSettleTimer();
       handleWindowBlur();
       lastFrameMs = 0;
       if (rafId !== 0) {
@@ -1043,6 +1061,7 @@ export function createSolarSystem(
       lifetime.abort();
       cancelInput();
       stopSyncTimer();
+      cancelSettleTimer();
       camera.stopTravel();
       camera.stopInertia();
       transition = null;
@@ -1097,7 +1116,7 @@ export function createSolarSystem(
       const distance = config.defaultCamera.distance * 1.44;
       camera.position = { x: initBack.x * distance, y: initBack.y * distance, z: initBack.z * distance };
     }
-    drawFrame(performance.now());
+    if (drawFrame(performance.now())) scheduleFrame();
     for (const body of config.bodies) {
       if (body.kind === 'planet') loadPlanet(body);
     }

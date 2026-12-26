@@ -52,12 +52,12 @@ const OCEAN_GYRES: readonly OceanGyre[] = [
  *                 lowlands (#3A613B), gray-brown mountain ranges (#55514D / #685D54), and
  *                 restrained reddish mineral pockets (#7D413B). Zero yellow/rainbow ramp.
  */
-export function bakeAlienAtlas(
+export function* bakeAlienAtlas(
   t: AlienBakeTarget,
   style: PlanetOverviewStyle,
   noise3: Noise3Fn,
   sampleSdf: (u: number, v: number) => number,
-): void {
+): Generator<void, void> {
   const { atlasW: W, atlasH: H } = t;
   const total = W * H;
 
@@ -330,6 +330,7 @@ export function bakeAlienAtlas(
       t.landRgb[o3 + 1] = clamp(Math.round(lg * (1 + micro)), 0, 255);
       t.landRgb[o3 + 2] = clamp(Math.round(lb * (1 + micro)), 0, 255);
     }
+    yield;
   }
 
   // Elevation-derived surface normals strictly on land (oceans stay silky smooth!).
@@ -362,6 +363,7 @@ export function bakeAlienAtlas(
       sxArr[idx] = Math.round(clamp((hE - hW) * slopeGain, -1, 1) * 120);
       syArr[idx] = Math.round(clamp((hN - hS) * slopeGain, -1, 1) * 120);
     }
+    yield;
   }
 }
 

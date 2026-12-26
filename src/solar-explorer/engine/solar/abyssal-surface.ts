@@ -39,12 +39,12 @@ export interface AbyssalBakeTarget {
  *                 mountain ranges -> secondary systems & plateaus -> deep separating valleys.
  *                 Restrained normals ensure matte stone — NEVER crumpled metallic foil!
  */
-export function bakeAbyssalAtlas(
+export function* bakeAbyssalAtlas(
   t: AbyssalBakeTarget,
   style: PlanetOverviewStyle,
   noise3: Noise3Fn,
   sampleSdf: (u: number, v: number) => number,
-): void {
+): Generator<void, void> {
   const { atlasW: W, atlasH: H } = t;
   const total = W * H;
 
@@ -302,6 +302,7 @@ export function bakeAbyssalAtlas(
       t.landRgb[o3 + 1] = clamp(Math.round(lg * (1 + lMicro) * mtnBright), 0, 255);
       t.landRgb[o3 + 2] = clamp(Math.round(lb * (1 + lMicro) * mtnBright), 0, 255);
     }
+    yield;
   }
 
   // Compute crisp WebXReader-class elevation-derived normals strictly on land!
@@ -334,6 +335,7 @@ export function bakeAbyssalAtlas(
       sxArr[idx] = Math.round(clamp((hE - hW) * slopeGain, -1, 1) * 120);
       syArr[idx] = Math.round(clamp((hN - hS) * slopeGain, -1, 1) * 120);
     }
+    yield;
   }
 }
 

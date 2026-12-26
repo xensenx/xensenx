@@ -32,12 +32,12 @@ export interface GlacialBakeTarget {
  *   - landRgb  -> exposed dark slate crystalline rock (#566B7A), high-relief snow-covered
  *                 glacial mountains (#B0C9D8 -> #E3EFF4), dense blue valley glaciers (#427F9E).
  */
-export function bakeGlacialAtlas(
+export function* bakeGlacialAtlas(
   t: GlacialBakeTarget,
   style: PlanetOverviewStyle,
   noise3: Noise3Fn,
   sampleSdf: (u: number, v: number) => number,
-): void {
+): Generator<void, void> {
   const { atlasW: W, atlasH: H } = t;
   const total = W * H;
 
@@ -191,6 +191,7 @@ export function bakeGlacialAtlas(
       t.landRgb[o3 + 1] = clamp(Math.round(lg), 0, 255);
       t.landRgb[o3 + 2] = clamp(Math.round(lb), 0, 255);
     }
+    yield;
   }
 
   // Compute crisp elevation slopes once per bake (gives cold sunlit crystalline relief!).
@@ -208,6 +209,7 @@ export function bakeGlacialAtlas(
       sxArr[idx] = Math.round(clamp(dx, -1, 1) * 120);
       syArr[idx] = Math.round(clamp(dy, -1, 1) * 120);
     }
+    yield;
   }
 }
 

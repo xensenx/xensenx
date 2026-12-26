@@ -150,6 +150,7 @@ export class SurfaceTileCache {
   private readonly tiles = new Map<number, SurfaceTile>();
   private budgetBytes = 6 * 1024 * 1024;
   private lastGenMs = 0;
+  private protectedKeys: ReadonlySet<number> = new Set();
   private readonly cubeScratch = { face: 0, u: 0, v: 0 };
   private readonly dirScratch = { x: 0, y: 0, z: 0 };
 
@@ -169,6 +170,18 @@ export class SurfaceTileCache {
   setBudgetMB(mb: number): void {
     this.budgetBytes = Math.max(1, Math.min(16, mb)) * 1024 * 1024;
     this.evictIfNeeded();
+  }
+
+  get capacity(): number {
+    return Math.max(8, Math.floor(this.budgetBytes / TILE_BYTES));
+  }
+
+  protect(keys: ReadonlySet<number>): void {
+    this.protectedKeys = keys;
+  }
+
+  get bytes(): number {
+    return this.tiles.size * TILE_BYTES;
   }
 
   get size(): number {
@@ -202,12 +215,12 @@ export class SurfaceTileCache {
   }
 
   /** Generates and inserts one tile deterministically from exact S² coordinates. */
-  buildTile(level: 1 | 2, face: number, tx: number, ty: number, nowMs: number): SurfaceTile {
+  *buildTile(level: 1 | 2, face: number, tx: number, ty: number): Generator<void, SurfaceTile> {
     const key = packTileKey(level, face, tx, ty);
     const existing = this.getTile(key);
     if (existing) return existing;
 
-    const t0 = performance.now();
+    let computeMs = 0;
     const grid = gridForLevel(level);
     const invGrid = 1 / grid;
     const ridge = new Uint8Array(TILE_PIXELS);
@@ -221,6 +234,7 @@ export class SurfaceTileCache {
     const step = invGrid / TILE_RES;
 
     for (let py = 0; py < TILE_STRIDE; py++) {
+      const rowStart = performance.now();
       // Include 1-texel overlap margin on all sides (-0.5 .. TILE_RES + 0.5)
       const v = vBase + (py - 0.5) * step;
       for (let px = 0; px < TILE_STRIDE; px++) {
@@ -292,12 +306,14 @@ export class SurfaceTileCache {
           bathy[idx] = Math.round(clamp(bVal, 0, 1) * 255);
         }
       }
+      computeMs += performance.now() - rowStart;
+      if (py % 4 === 3) yield;
     }
 
-    const tile: SurfaceTile = { key, level, face, tx, ty, ridge, erode, veg, bathy, builtAtMs: nowMs };
+    const tile: SurfaceTile = { key, level, face, tx, ty, ridge, erode, veg, bathy, builtAtMs: performance.now() };
     this.tiles.set(key, tile);
     this.evictIfNeeded();
-    this.lastGenMs = +(performance.now() - t0).toFixed(2);
+    this.lastGenMs = +computeMs.toFixed(2);
     return tile;
   }
 
@@ -387,11 +403,13 @@ export class SurfaceTileCache {
   }
 
   private evictIfNeeded(): void {
-    const maxTiles = Math.max(8, Math.floor(this.budgetBytes / TILE_BYTES));
-    while (this.tiles.size > maxTiles) {
-      const oldestKey = this.tiles.keys().next().value;
-      if (oldestKey === undefined) break;
-      this.tiles.delete(oldestKey);
+    for (const key of this.tiles.keys()) {
+      if (this.tiles.size <= this.capacity) break;
+      if (!this.protectedKeys.has(key)) this.tiles.delete(key);
+    }
+    for (const key of this.tiles.keys()) {
+      if (this.tiles.size <= this.capacity) break;
+      this.tiles.delete(key);
     }
   }
 

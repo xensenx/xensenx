@@ -1,4 +1,5 @@
 import type { PreparedPolygon, PreparedWorld } from '../globe/types.js';
+import { MotionQuality, RenderBudget } from './render-budget.js';
 import { clamp, createSeededRng } from './orbit-math.js';
 import {
   cubeToDir,
@@ -48,22 +49,24 @@ interface ViewportBuffers {
   landCanvas: HTMLCanvasElement;
   landCtx: CanvasRenderingContext2D;
   landImg: ImageData;
-  cloudCanvas: HTMLCanvasElement;
-  cloudCtx: CanvasRenderingContext2D;
-  cloudImg: ImageData;
-  emissiveCanvas: HTMLCanvasElement;
-  emissiveCtx: CanvasRenderingContext2D;
-  emissiveImg: ImageData;
+  cloudCanvas: HTMLCanvasElement | null;
+  cloudCtx: CanvasRenderingContext2D | null;
+  cloudImg: ImageData | null;
+  emissiveCanvas: HTMLCanvasElement | null;
+  emissiveCtx: CanvasRenderingContext2D | null;
+  emissiveImg: ImageData | null;
   slopeRow: Float32Array;
+  columns: Float64Array;
   w: number;
   h: number;
   rect: ViewportRect;
 }
 
-const VP_FAST_MAX_W = 320;
-const VP_FAST_MAX_H = 200;
+const VP_FAST_MAX_W = 288;
+const VP_FAST_MAX_H = 180;
 const VP_FINE_MAX_W = 900;
 const VP_FINE_MAX_H = 564;
+const ATLAS_BUDGET_BYTES = 24 * 1024 * 1024;
 
 const ATLAS_W = 512;
 const ATLAS_H = 256;
@@ -114,19 +117,17 @@ interface PlanetAtlas {
   readonly ridgeBase: Float32Array;
   readonly moistNoise: Float32Array;
   readonly tempNoise: Float32Array;
-  readonly bathyNoise: Float32Array;
-  readonly shelfNoise: Float32Array;
   /** Cached ocean albedo RGB (ATLAS_W * ATLAS_H * 3). */
   readonly oceanRgb: Uint8Array;
   /** Cached land base albedo RGB before directional hillshading (ATLAS_W * ATLAS_H * 3). */
   readonly landRgb: Uint8Array;
   /** Cached shaded land albedo RGB with sunDirBody hillshading (ATLAS_W * ATLAS_H * 3). */
-  readonly landShadedRgb: Uint8Array;
+  landShadedRgb: Uint8Array;
   /** Compact tangent-space terrain normal slopes (sx, sy) for directional hillshading. */
   readonly slopeX: Int8Array;
   readonly slopeY: Int8Array;
   /** Cached filamentary cloud density alpha [0..255] (ATLAS_W * ATLAS_H). */
-  readonly cloudAlpha: Uint8Array;
+  cloudAlpha: Uint8Array;
   /** Optional volcanic emissive lava RGB (allocated only for surfaceProfile === 'volcanic'). */
   emissiveRgb: Uint8Array | null;
   /** Shaded volcanic basin RGB so impact craters on ancient basalt plains get directional sun relief. */
@@ -136,6 +137,11 @@ interface PlanetAtlas {
   biomeKey: string;
   shadeKey: string;
   cloudKey: string;
+}
+
+interface AtlasBuild extends PlanetAtlas {
+  readonly bathyNoise: Float32Array;
+  readonly shelfNoise: Float32Array;
 }
 
 function makeBlit(size: number): BlitBuffer {
@@ -173,24 +179,19 @@ function makeSphereLookup(size: number): SphereLookup {
   return { size, nx, ny, nz, mask };
 }
 
-/**
- * High-efficiency cached equirectangular planetary surface & cloud renderer.
- *
- * Architecture (zero per-frame procedural noise, < 2.2 MB RAM per detailed planet):
- *  1. Computes an exact spherical coastal Signed Distance Field (256×128) ONCE from
- *     the unmodified vector `PreparedWorld` polygons (with antimeridian wrap-around
- *     and latitude metric weighting).
- *  2. Bakes biome-coherent terrestrial albedo (ocean bathymetry, coastal shelves,
- *     temperate vegetation, interior plains, interconnected ridged mountain ranges,
- *     snowy peaks, irregular far-polar ice) into a cached 512×256 equirectangular atlas.
- *  3. Applies directional mountain relief hillshading using `sunDirBody` (quantized;
- *     never recomputed while orbiting the camera around the planet!).
- *  4. Bakes a separate 512×256 filamentary cloud map featuring Coriolis zonal stretching
- *     and swirling cyclone weather systems, drifting smoothly with UTC time.
- *  5. Blits cleanly via bilinear texture lookup into adaptive 128×128 or 240×240
- *     offscreen buffers ONLY when view orientation, drift, or tuning parameters change.
- *     Stationary frames perform zero pixel work!
- */
+interface AtlasRequest {
+  readonly id: string;
+  readonly key: string;
+  readonly priority: number;
+  readonly work: () => Generator<void, PlanetAtlas | undefined>;
+}
+
+interface ViewportRequest {
+  readonly key: string;
+  readonly work: () => Generator<void, void>;
+}
+
+/** Body-fixed surface atlases and viewport-aligned detail for the Canvas 2D scene. */
 export class PlanetSurfaceRenderer {
   private readonly perm = new Uint8Array(512);
   private readonly cyclones: readonly Cyclone[];
@@ -198,7 +199,18 @@ export class PlanetSurfaceRenderer {
 
   private readonly lookupMid: SphereLookup;
   private readonly lookupHigh: SphereLookup;
-  private readonly tileCaches = new Map<string, SurfaceTileCache>();
+  // Tiles contain body-independent fields evaluated with the same seed and cube
+  // coordinates for every planet. Each material applies its own biome and weights.
+  private readonly tiles: SurfaceTileCache;
+  readonly budget = new RenderBudget();
+  private readonly quality = new MotionQuality();
+  private moving = false;
+  needsSettledView = false;
+  private atlasRequest: AtlasRequest | null = null;
+  private atlasJob: { key: string; work: Generator<void, PlanetAtlas | undefined> } | null = null;
+  private viewportRequest: ViewportRequest | null = null;
+  private viewportJob: { key: string; work: Generator<void, void> } | null = null;
+  private atlasBytes = 0;
   private readonly baseSeed: number;
 
   private oceanBlit: BlitBuffer | null = null;
@@ -207,19 +219,17 @@ export class PlanetSurfaceRenderer {
   private emissiveBlit: BlitBuffer | null = null;
   private sharedBlitKey = '';
 
-  // Adaptive viewport-aligned multiscale buffers (reused across frames, never reallocated unnecessarily)
   private vpActive: ViewportBuffers | null = null;
-  private vpWork: ViewportBuffers | null = null;
-  private vpActiveKey = '';
-  private vpWorkKey = '';
-  private vpWorkRow = 0;
-  private vpWorkDone = true;
-  private vpUsingFine = false;
+  private vpFast: ViewportBuffers | null = null;
+  private vpFine: ViewportBuffers | null = null;
+  private vpFastKey = '';
+  private vpFineKey = '';
   private lastLevelByBody = new Map<string, 0 | 1 | 2>();
   private lastVisibleTiles: VisibleTileCoord[] = [];
-  private lastRefineMs = 0;
   private pendingWorkFlag = false;
-  private lastDiagSnapshot: SurfaceDetailDiag | null = null;
+  private activeViewportBody = '';
+  private fineProgress = 0;
+  private lastRefineMs = 0;
   private readonly tileSampleScratch: TileSampleOut = {
     r1: 0.5, e1: 0.5, v1: 0.5, b1: 0.5, w1: 0,
     r2: 0.5, e2: 0.5, v2: 0.5, b2: 0.5, w2: 0,
@@ -227,6 +237,7 @@ export class PlanetSurfaceRenderer {
 
   constructor(seed: number) {
     this.baseSeed = seed;
+    this.tiles = new SurfaceTileCache(seed);
     const rng = createSeededRng(seed ^ 0x4b1d7f3);
     const p = new Uint8Array(256);
     for (let i = 0; i < 256; i++) p[i] = i;
@@ -256,19 +267,89 @@ export class PlanetSurfaceRenderer {
 
   /** Latest diagnostic snapshot for Developer Controls telemetry. */
   get lastDiag(): SurfaceDetailDiag | null {
-    return this.lastDiagSnapshot;
+    const vp = this.vpActive;
+    if (!vp) return null;
+    const fine = vp === this.vpFine;
+    return {
+      activeLevel: this.lastLevelByBody.get(this.activeViewportBody) ?? 0,
+      visibleTiles: this.lastVisibleTiles.length,
+      cachedTiles: this.tiles.size,
+      cacheMemoryKB: this.tiles.memoryKB,
+      cacheBudgetKB: this.tiles.budgetKB,
+      pendingTiles: this.lastVisibleTiles.filter(tile => !this.tiles.has(tile.key)).length,
+      refineStage: fine ? 'fine' : 'regional',
+      refineProgressPct: fine ? 100 : this.fineProgress,
+      lastTileGenMs: this.tiles.lastTileGenMs,
+      lastRefineMs: this.lastRefineMs,
+      blitSize: `${vp.w}?${vp.h}`,
+    };
   }
 
-  /** Resets per-frame refinement flag before rendering a scene frame. */
-  beginFrame(): void {
+  get resourceUsage() {
+    return { atlasBytes: this.atlasBytes, tileBytes: this.tiles.bytes, work: this.budget.measurements };
+  }
+
+  beginFrame(moving: boolean): void {
+    this.moving = moving;
     this.pendingWorkFlag = false;
+    this.needsSettledView = false;
+    this.atlasRequest = null;
+    this.viewportRequest = null;
+    this.vpActive = null;
   }
 
-  /**
-   * Computes active multiscale LOD level (with hysteresis to prevent threshold flapping),
-   * streams missing cube-sphere tiles within a strict per-frame CPU budget, and prepares
-   * the viewport-aligned multiscale surface buffers.
-   */
+  /** Give foreground drawing priority over all procedural jobs in this frame. */
+  finishFrame(frameStart: number): void {
+    const drawMs = performance.now() - frameStart;
+    if (this.moving) this.quality.observe(drawMs);
+    this.budget.begin(frameStart, this.moving);
+
+    const atlas = this.atlasRequest;
+    if (this.atlasJob && this.atlasJob.key !== atlas?.key) {
+      this.atlasJob.work.return(undefined);
+      this.atlasJob = null;
+    }
+    if (atlas) {
+      this.pendingWorkFlag = true;
+      if (this.budget.available) {
+        this.atlasJob ??= { key: atlas.key, work: atlas.work() };
+        while (this.budget.available) {
+          const result = this.budget.step('atlas', this.atlasJob.work);
+          if (result.done) {
+            if (result.value) this.storeAtlas(atlas.id, result.value);
+            this.atlasJob = null;
+            break;
+          }
+        }
+      }
+    }
+
+    const viewport = this.viewportRequest;
+    if (this.viewportJob && this.viewportJob.key !== viewport?.key) {
+      this.viewportJob.work.return();
+      this.viewportJob = null;
+    }
+    if (viewport) {
+      this.pendingWorkFlag = true;
+      if (this.budget.available) {
+        const start = performance.now();
+        if (!this.viewportJob) {
+          this.refineStage = 'tile';
+          this.viewportJob = { key: viewport.key, work: viewport.work() };
+        }
+        // The generator labels tile and raster units so diagnostics reflect the actual stage.
+        while (this.budget.available && this.viewportJob) {
+          const work = this.viewportJob.work;
+          const result = this.budget.step(this.refineStage, work);
+          if (result.done) this.viewportJob = null;
+        }
+        this.lastRefineMs = performance.now() - start;
+      }
+    }
+  }
+
+  private refineStage: 'tile' | 'raster' = 'tile';
+
   prepareViewportSurface(
     bodyId: string,
     atlas: PlanetAtlas,
@@ -282,242 +363,95 @@ export class PlanetSurfaceRenderer {
     bodyToCam: Mat3,
     sunDirCamera: Vec3,
     driftRad: number,
-    nowMs: number,
   ): boolean {
-    // Hysteresis level selection (0 planetary / 1 regional / 2 close)
     const prev = this.lastLevelByBody.get(bodyId) ?? 0;
-    const regOn = detailCfg.regionalThresholdPx;
-    const regOff = regOn * 0.86;
-    const clsOn = detailCfg.closeThresholdPx;
-    const clsOff = clsOn * 0.86;
+    const regional = radius >= detailCfg.regionalThresholdPx * (prev >= 1 ? 0.86 : 1);
+    const close = radius >= detailCfg.closeThresholdPx * (prev === 2 ? 0.86 : 1);
+    const level = detailCfg.maxLevel >= 2 && close ? 2 : detailCfg.maxLevel >= 1 && regional ? 1 : 0;
+    this.lastLevelByBody.set(bodyId, level);
+    this.activeViewportBody = bodyId;
+    if (level === 0) return false;
 
-    let desired: 0 | 1 | 2 = 0;
-    if (detailCfg.maxLevel >= 2 && (radius >= clsOn || (prev === 2 && radius >= clsOff))) {
-      desired = 2;
-    } else if (detailCfg.maxLevel >= 1 && (radius >= regOn || (prev >= 1 && radius >= regOff))) {
-      desired = 1;
-    }
-    this.lastLevelByBody.set(bodyId, desired);
-
-    if (desired === 0) {
-      this.lastVisibleTiles = [];
-      this.lastDiagSnapshot = {
-        activeLevel: 0,
-        visibleTiles: 0,
-        cachedTiles: this.tileCaches.get(bodyId)?.size ?? 0,
-        cacheMemoryKB: this.tileCaches.get(bodyId)?.memoryKB ?? 0,
-        cacheBudgetKB: Math.round(detailCfg.cacheBudgetMB * 1024),
-        pendingTiles: 0,
-        refineStage: 'base',
-        refineProgressPct: 100,
-        lastTileGenMs: this.tileCaches.get(bodyId)?.lastTileGenMs ?? 0,
-        lastRefineMs: 0,
-        blitSize: radius >= 66 ? `${BLIT_HIGH}×${BLIT_HIGH}` : `${BLIT_MID}×${BLIT_MID}`,
-      };
-      return false;
-    }
-
-    let tileCache = this.tileCaches.get(bodyId);
-    if (!tileCache) {
-      tileCache = new SurfaceTileCache(this.baseSeed);
-      this.tileCaches.set(bodyId, tileCache);
-    }
-    tileCache.setBudgetMB(detailCfg.cacheBudgetMB);
-
-    // Determine visible screen rect intersected with the projected sphere bounding box.
     const x0 = Math.max(0, Math.floor(cx - radius - 2));
     const y0 = Math.max(0, Math.floor(cy - radius - 2));
-    const x1 = Math.min(viewW, Math.ceil(cx + radius + 2));
-    const y1 = Math.min(viewH, Math.ceil(cy + radius + 2));
-    const vw = x1 - x0;
-    const vh = y1 - y0;
+    const vw = Math.min(viewW, Math.ceil(cx + radius + 2)) - x0;
+    const vh = Math.min(viewH, Math.ceil(cy + radius + 2)) - y0;
     if (vw <= 4 || vh <= 4) return false;
+
     const rect: ViewportRect = { x0, y0, w: vw, h: vh };
+    const clouds = (style.cloudOpacity ?? 0) >= 0.015 && (style.cloudCoverage ?? 0) >= 0.03;
+    const emission = style.surfaceProfile === 'volcanic' && atlas.emissiveRgb !== null;
+    const viewKey = `${bodyId}|${level}|${detailCfg.cacheBudgetMB}|${atlas.biomeKey}|${atlas.shadeKey}|${atlas.cloudKey}` +
+      `|${x0},${y0},${vw},${vh},${Math.round(cx * 2)},${Math.round(cy * 2)},${Math.round(radius * 2)}` +
+      `|${Object.values(bodyToCam).map(value => Math.round(value * 600)).join(',')}` +
+      `|${Math.round(sunDirCamera.x * 24)},${Math.round(sunDirCamera.y * 24)},${Math.round(sunDirCamera.z * 24)}` +
+      `|${Math.round(driftRad * 180)}|${JSON.stringify(style)}`;
 
-    // Collect visible cube-sphere tiles covering the visible viewport disk.
-    const vis = this.collectVisibleTiles(cx, cy, radius, rect, bodyToCam, desired);
-    this.lastVisibleTiles = vis;
-
-    // Build missing tiles within strict ~7 ms per-frame CPU budget (sorted L1-first, center-out!).
-    const missing = vis.filter((t) => !tileCache!.has(t.key));
-    const budgetStart = performance.now();
-    let builtCount = 0;
-    for (let i = 0; i < missing.length; i++) {
-      if (builtCount > 0 && performance.now() - budgetStart > 7.0) break;
-      const mt = missing[i];
-      tileCache.buildTile(mt.level, mt.face, mt.tx, mt.ty, nowMs);
-      builtCount++;
+    if (this.vpFine && this.vpFineKey === viewKey) {
+      this.vpActive = this.vpFine;
+      return true;
     }
-    const pendingTiles = Math.max(0, missing.length - builtCount);
-    if (pendingTiles > 0) this.pendingWorkFlag = true;
 
-    // Gate each level uniformly so adjacent tiles NEVER show differing weights or 1px seams!
-    let allL1Ready = true;
-    let allL2Ready = desired === 2;
-    let l1MaxBuilt = 0;
-    let l2MaxBuilt = 0;
-    for (let i = 0; i < vis.length; i++) {
-      const vt = vis[i];
-      const t = tileCache.getTile(vt.key);
-      if (vt.level === 1) {
-        if (!t) allL1Ready = false;
-        else if (t.builtAtMs > l1MaxBuilt) l1MaxBuilt = t.builtAtMs;
-      } else if (vt.level === 2) {
-        if (!t) allL2Ready = false;
-        else if (t.builtAtMs > l2MaxBuilt) l2MaxBuilt = t.builtAtMs;
-      }
+    const scale = this.quality.scale;
+    const fast = fitAspect(vw, vh, VP_FAST_MAX_W * scale, VP_FAST_MAX_H * scale, 8);
+    const fastKey = `${viewKey}|${fast.w}x${fast.h}`;
+    if (!this.vpFast || this.vpFastKey !== fastKey) {
+      this.vpFast = ensureVpBuffers(this.vpFast, fast.w, fast.h, rect, clouds, emission, true);
+      this.rasterizeViewportRows(
+        this.vpFast, 0, fast.h, cx, cy, radius, bodyToCam, sunDirCamera, atlas, style, level, driftRad, 0, 0, clouds, true,
+      ).next();
+      uploadViewportRows(this.vpFast, 0, fast.h);
+      this.vpFastKey = fastKey;
     }
-    const levelW1 = allL1Ready ? clamp((nowMs - l1MaxBuilt) / 140, 0, 1) : 0;
-    const levelW2 = allL2Ready ? clamp((nowMs - l2MaxBuilt) / 140, 0, 1) : 0;
-    const fading = (allL1Ready && levelW1 < 1) || (allL2Ready && levelW2 < 1);
-    if (fading) this.pendingWorkFlag = true;
+    this.vpActive = this.vpFast;
+    if (this.moving) {
+      this.lastVisibleTiles = [];
+      // The next stationary draw resumes full-quality work after the input window.
+      this.needsSettledView = true;
+      return true;
+    }
 
-    const drawClouds = (style.cloudOpacity ?? 0) >= 0.015 && (style.cloudCoverage ?? 0) >= 0.03;
-    const abysSig =
-      style.surfaceProfile === 'abyssal'
-        ? `|ab:${(style.waterSmoothness ?? 0.86).toFixed(2)},${(style.waveScale ?? 0.90).toFixed(2)},${(style.waveDensity ?? 0.68).toFixed(2)},${(style.waveAmplitude ?? 0.48).toFixed(2)},${(style.waveSpeed ?? 0.28).toFixed(2)},${(style.continentalRoughness ?? 0.76).toFixed(2)},${(style.fineGeoIntensity ?? 0.58).toFixed(2)},${(style.geologicalShadow ?? 0.68).toFixed(2)}`
-        : '';
-    const stateSig =
-      `${bodyId}|L${desired}|${atlas.biomeKey}|${atlas.shadeKey}|${atlas.cloudKey}${abysSig}` +
-      `|${Math.round(cx * 2)},${Math.round(cy * 2)},${Math.round(radius * 2)}` +
-      `|${x0},${y0},${vw},${vh}` +
-      `|${Math.round(bodyToCam.m00 * 600)},${Math.round(bodyToCam.m02 * 600)},${Math.round(bodyToCam.m11 * 600)},${Math.round(bodyToCam.m20 * 600)},${Math.round(bodyToCam.m22 * 600)}` +
-      `|${(style.terrainDetail ?? 1).toFixed(2)},${(style.regionalDetail ?? 1).toFixed(2)},${(style.fineDetail ?? 1).toFixed(2)}` +
-      `|${(style.mountainIntensity ?? 1).toFixed(2)},${(style.terrainContrast ?? 1).toFixed(2)},${(style.snowElevation ?? 0.78).toFixed(2)}` +
-      `|${drawClouds ? `${Math.round(driftRad * 180)}:${(style.cloudOpacity ?? 0.56).toFixed(2)}` : 'nc'}` +
-      `|${Math.round(sunDirCamera.x * 24)},${Math.round(sunDirCamera.y * 24)}`;
+    const work = function* (this: PlanetSurfaceRenderer): Generator<void, void> {
+      this.refineStage = 'tile';
+      this.fineProgress = 0;
+      this.tiles.protect(new Set());
+      this.tiles.setBudgetMB(detailCfg.cacheBudgetMB);
+      let visible = this.collectVisibleTiles(cx, cy, radius, rect, bodyToCam, level);
+      // Admit complete levels. If a level cannot fit, never rebuild tiles which
+      // would evict other tiles needed for the same view.
+      if (visible.length > this.tiles.capacity) visible = visible.filter(tile => tile.level === 1);
+      if (visible.length > this.tiles.capacity) visible = [];
+      this.lastVisibleTiles = visible;
 
-    const fastSize = fitAspect(vw, vh, VP_FAST_MAX_W, VP_FAST_MAX_H);
-    const fineSize = fitAspect(vw, vh, VP_FINE_MAX_W, VP_FINE_MAX_H);
-    const fineKey = `${stateSig}|F|${fineSize.w}x${fineSize.h}|p${pendingTiles}|f${fading ? Math.floor(nowMs / 25) : 'done'}`;
-    const fastKey = `${stateSig}|Q|${fastSize.w}x${fastSize.h}|p${pendingTiles}|f${fading ? Math.floor(nowMs / 25) : 'done'}`;
+      const pin = new Set(visible.map(tile => tile.key));
+      this.tiles.protect(pin);
+      try {
+        for (const tile of visible) {
+          if (!this.tiles.getTile(tile.key)) yield* this.tiles.buildTile(tile.level, tile.face, tile.tx, tile.ty);
+        }
+        this.refineStage = 'raster';
+        yield;
 
-    const t0 = performance.now();
-    const viewChanged = !this.vpActiveKey.startsWith(stateSig);
-
-    if (viewChanged || !this.vpActive) {
-      // Camera just moved: render fast interactive viewport buffer IMMEDIATELY (< 4 ms, locked 60 FPS!).
-      this.vpActive = ensureVpBuffers(this.vpActive, fastSize.w, fastSize.h, rect);
-      this.rasterizeViewportRows(
-        this.vpActive,
-        0,
-        fastSize.h,
-        cx,
-        cy,
-        radius,
-        bodyToCam,
-        sunDirCamera,
-        atlas,
-        tileCache,
-        style,
-        desired,
-        driftRad,
-        levelW1,
-        levelW2,
-        drawClouds,
-      );
-      this.vpActiveKey = fastKey;
-      this.vpUsingFine = false;
-
-      // Reset progressive fine refinement pass so it completes smoothly once camera settles.
-      this.vpWork = ensureVpBuffers(this.vpWork, fineSize.w, fineSize.h, rect);
-      this.vpWorkKey = fineKey;
-      this.vpWorkRow = 0;
-      this.vpWorkDone = false;
-      this.pendingWorkFlag = true;
-      this.lastRefineMs = +(performance.now() - t0).toFixed(2);
-    } else if (fading && !this.vpUsingFine) {
-      // Tile fade-in tick on fast buffer
-      this.rasterizeViewportRows(
-        this.vpActive,
-        0,
-        this.vpActive.h,
-        cx,
-        cy,
-        radius,
-        bodyToCam,
-        sunDirCamera,
-        atlas,
-        tileCache,
-        style,
-        desired,
-        driftRad,
-        levelW1,
-        levelW2,
-        drawClouds,
-      );
-      this.vpActiveKey = fastKey;
-      this.vpWorkRow = 0;
-      this.vpWorkDone = false;
-      this.pendingWorkFlag = true;
-      this.lastRefineMs = +(performance.now() - t0).toFixed(2);
-    } else if (!this.vpWorkDone || this.vpWorkKey !== fineKey) {
-      // Camera settled: incrementally fill crisp high-res viewport buffer in ~6.5 ms strip slices!
-      if (!this.vpWork || this.vpWorkKey !== fineKey) {
-        this.vpWork = ensureVpBuffers(this.vpWork, fineSize.w, fineSize.h, rect);
-        this.vpWorkKey = fineKey;
-        this.vpWorkRow = 0;
-        this.vpWorkDone = false;
-      }
-
-      const sliceStart = performance.now();
-      const rowChunk = Math.max(24, Math.ceil(this.vpWork.h / 10));
-      while (this.vpWorkRow < this.vpWork.h) {
-        const endRow = Math.min(this.vpWork.h, this.vpWorkRow + rowChunk);
-        this.rasterizeViewportRows(
-          this.vpWork,
-          this.vpWorkRow,
-          endRow,
-          cx,
-          cy,
-          radius,
-          bodyToCam,
-          sunDirCamera,
-          atlas,
-          tileCache,
-          style,
-          desired,
-          driftRad,
-          levelW1,
-          levelW2,
-          drawClouds,
+        const level1 = visible.some(tile => tile.level === 1) ? 1 : 0;
+        const level2 = visible.some(tile => tile.level === 2) ? 1 : 0;
+        const fine = fitAspect(vw, vh, VP_FINE_MAX_W, VP_FINE_MAX_H);
+        this.vpFineKey = '';
+        const buffer = ensureVpBuffers(this.vpFine, fine.w, fine.h, rect, clouds, emission);
+        this.vpFine = buffer;
+        yield* this.rasterizeViewportRows(
+          buffer, 0, fine.h, cx, cy, radius, bodyToCam, sunDirCamera,
+          atlas, style, level, driftRad, level1, level2, clouds, false,
         );
-        this.vpWorkRow = endRow;
-        if (performance.now() - sliceStart > 7.0) break;
+        for (let row = 0; row < fine.h; row += 24) {
+          uploadViewportRows(buffer, row, Math.min(row + 24, fine.h));
+          yield;
+        }
+        this.vpFineKey = viewKey;
+      } finally {
+        this.tiles.protect(new Set());
       }
-
-      this.lastRefineMs = +(performance.now() - t0).toFixed(2);
-      if (this.vpWorkRow >= this.vpWork.h) {
-        // Atomic seamless swap — zero blank frames, zero partial tearing!
-        const tmp = this.vpActive;
-        this.vpActive = this.vpWork;
-        this.vpWork = tmp;
-        this.vpActiveKey = fineKey;
-        this.vpWorkDone = true;
-        this.vpUsingFine = true;
-        if (pendingTiles > 0 || fading) this.pendingWorkFlag = true;
-      } else {
-        this.pendingWorkFlag = true;
-      }
-    }
-
-    const progressPct = this.vpUsingFine
-      ? pendingTiles === 0 ? 100 : Math.round(((vis.length - pendingTiles) / Math.max(1, vis.length)) * 100)
-      : Math.round((this.vpWorkRow / Math.max(1, this.vpWork?.h ?? 1)) * 100);
-
-    this.lastDiagSnapshot = {
-      activeLevel: desired,
-      visibleTiles: vis.length,
-      cachedTiles: tileCache.size,
-      cacheMemoryKB: tileCache.memoryKB,
-      cacheBudgetKB: tileCache.budgetKB,
-      pendingTiles,
-      refineStage: this.vpUsingFine ? 'fine' : 'regional',
-      refineProgressPct: progressPct,
-      lastTileGenMs: tileCache.lastTileGenMs,
-      lastRefineMs: this.lastRefineMs,
-      blitSize: this.vpActive ? `${this.vpActive.w}×${this.vpActive.h}` : '-',
-    };
+    }.bind(this);
+    this.viewportRequest = { key: viewKey, work };
     return true;
   }
 
@@ -525,31 +459,31 @@ export class PlanetSurfaceRenderer {
   drawViewportOcean(ctx: CanvasRenderingContext2D): void {
     const vp = this.vpActive;
     if (!vp) return;
-    ctx.drawImage(vp.oceanCanvas, vp.rect.x0, vp.rect.y0, vp.rect.w, vp.rect.h);
+    ctx.drawImage(vp.oceanCanvas, 0, 0, vp.w, vp.h, vp.rect.x0, vp.rect.y0, vp.rect.w, vp.rect.h);
   }
 
   /** Draws the active viewport-aligned land buffer (clipped strictly inside vector land). */
   drawViewportLand(ctx: CanvasRenderingContext2D): void {
     const vp = this.vpActive;
     if (!vp) return;
-    ctx.drawImage(vp.landCanvas, vp.rect.x0, vp.rect.y0, vp.rect.w, vp.rect.h);
+    ctx.drawImage(vp.landCanvas, 0, 0, vp.w, vp.h, vp.rect.x0, vp.rect.y0, vp.rect.w, vp.rect.h);
   }
 
   /** Draws the active viewport-aligned cloud buffer (kept naturally soft, shaded by sun). */
   drawViewportClouds(ctx: CanvasRenderingContext2D, style: PlanetOverviewStyle): void {
     const vp = this.vpActive;
-    if (!vp || (style.cloudOpacity ?? 0) < 0.015 || (style.cloudCoverage ?? 0) < 0.03) return;
-    ctx.drawImage(vp.cloudCanvas, vp.rect.x0, vp.rect.y0, vp.rect.w, vp.rect.h);
+    if (!vp?.cloudCanvas || (style.cloudOpacity ?? 0) < 0.015 || (style.cloudCoverage ?? 0) < 0.03) return;
+    ctx.drawImage(vp.cloudCanvas, 0, 0, vp.w, vp.h, vp.rect.x0, vp.rect.y0, vp.rect.w, vp.rect.h);
   }
 
   /** Draws localized emissive volcanic lava AFTER directional lighting (glows softly on night side!). */
   drawViewportEmissive(ctx: CanvasRenderingContext2D, pulse: number, style: PlanetOverviewStyle): void {
     const vp = this.vpActive;
-    if (!vp || style.surfaceProfile !== 'volcanic' || (style.lavaEmissive ?? 0) < 0.02) return;
+    if (!vp?.emissiveCanvas || style.surfaceProfile !== 'volcanic' || (style.lavaEmissive ?? 0) < 0.02) return;
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
     ctx.globalAlpha = clamp(pulse, 0.5, 1.15);
-    ctx.drawImage(vp.emissiveCanvas, vp.rect.x0, vp.rect.y0, vp.rect.w, vp.rect.h);
+    ctx.drawImage(vp.emissiveCanvas, 0, 0, vp.w, vp.h, vp.rect.x0, vp.rect.y0, vp.rect.w, vp.rect.h);
     ctx.restore();
   }
 
@@ -585,8 +519,8 @@ export class PlanetSurfaceRenderer {
     bodyToCam: Mat3,
   ): void {
     const vis = this.lastVisibleTiles;
-    const cache = this.tileCaches.get(bodyId);
-    if (!vis.length || !cache) return;
+    const cache = this.tiles;
+    if (!vis.length || this.activeViewportBody !== bodyId) return;
 
     const dir = { x: 0, y: 0, z: 0 };
     const project = (face: number, u: number, v: number): { x: number; y: number; z: number } => {
@@ -703,7 +637,7 @@ export class PlanetSurfaceRenderer {
    * Conditions regional/fine cube-sphere tile deltas strictly on the L0 macro biome, ridge,
    * elevation, moisture, temperature, and coastal SDF fields!
    */
-  private rasterizeViewportRows(
+  private *rasterizeViewportRows(
     vp: ViewportBuffers,
     rowStart: number,
     rowEnd: number,
@@ -713,16 +647,17 @@ export class PlanetSurfaceRenderer {
     bodyToCam: Mat3,
     sunDirCamera: Vec3,
     atlas: PlanetAtlas,
-    tileCache: SurfaceTileCache,
     style: PlanetOverviewStyle,
     level: 1 | 2,
     driftRad: number,
     levelW1: number,
     levelW2: number,
     drawClouds: boolean,
-  ): void {
+    preview: boolean,
+  ): Generator<void, void> {
     const dw = vp.w;
     const dh = vp.h;
+    const stride = vp.oceanImg.width;
     const { x0, y0, w: vw, h: vh } = vp.rect;
     const stepX = vw / dw;
     const stepY = vh / dh;
@@ -734,8 +669,8 @@ export class PlanetSurfaceRenderer {
 
     const oBytes = vp.oceanImg.data;
     const lBytes = vp.landImg.data;
-    const cBytes = vp.cloudImg.data;
-    const eBytes = vp.emissiveImg.data;
+    const cBytes = vp.cloudImg?.data;
+    const eBytes = vp.emissiveImg?.data;
     const isVolcanic = style.surfaceProfile === 'volcanic' && atlas.emissiveRgb !== null && atlas.craters !== null;
     const isGlacial = style.surfaceProfile === 'glacial';
     const isAbyssal = style.surfaceProfile === 'abyssal';
@@ -811,7 +746,7 @@ export class PlanetSurfaceRenderer {
 
     // Pre-filter visible tier-1 craters ONCE per frame against viewport bounding cone (10x faster!).
     let visCraters: CraterDef[] | null = null;
-    if (isVolcanic && atlas.craters) {
+    if (!preview && isVolcanic && atlas.craters) {
       const midSx = x0 + vw * 0.5;
       const midSy = y0 + vh * 0.5;
       const cnx = clamp((midSx - cx) / radius, -0.98, 0.98);
@@ -833,6 +768,13 @@ export class PlanetSurfaceRenderer {
       }
     }
 
+    const columns = vp.columns;
+    if (rowStart === 0) {
+      for (let px = 0; px < dw; px++) columns[px] = (x0 + (px + 0.5) * stepX - cx) / radius;
+    }
+    const useL1 = levelW1 > 0.005;
+    const useL2 = wantL2 && levelW2 > 0.005;
+
     for (let py = rowStart; py < rowEnd; py++) {
       const sy = y0 + (py + 0.5) * stepY;
       const ny = (cy - sy) / radius;
@@ -840,17 +782,15 @@ export class PlanetSurfaceRenderer {
       let prevH = 0;
 
       for (let px = 0; px < dw; px++) {
-        const idx = py * dw + px;
-        const o4 = idx * 4;
-        const sx = x0 + (px + 0.5) * stepX;
-        const nx = (sx - cx) / radius;
+        const o4 = (py * stride + px) * 4;
+        const nx = columns[px];
         const r2 = nx * nx + ny2;
 
         if (r2 > 1.012) {
           oBytes[o4 + 3] = 0;
           lBytes[o4 + 3] = 0;
-          if (drawClouds) cBytes[o4 + 3] = 0;
-          if (isVolcanic) eBytes[o4 + 3] = 0;
+          if (cBytes) cBytes[o4 + 3] = 0;
+          if (eBytes) eBytes[o4 + 3] = 0;
           slopeRow[px] = 0;
           prevH = 0;
           continue;
@@ -873,7 +813,7 @@ export class PlanetSurfaceRenderer {
         const tx = fx - ax0;
         const ty = fy - ay0;
 
-        const ix0 = ((ax0 % ATLAS_W) + ATLAS_W) % ATLAS_W;
+        const ix0 = ax0 & (ATLAS_W - 1);
         const ix1 = ix0 === ATLAS_W - 1 ? 0 : ix0 + 1;
         const iy0 = ay0 < 0 ? 0 : ay0 >= ATLAS_H ? ATLAS_H - 1 : ay0;
         const iy1 = iy0 === ATLAS_H - 1 ? iy0 : iy0 + 1;
@@ -903,402 +843,408 @@ export class PlanetSurfaceRenderer {
         let lG = lRgb[i00 + 1] * w00 + lRgb[i10 + 1] * w10 + lRgb[i01 + 1] * w01 + lRgb[i11 + 1] * w11;
         let lB = lRgb[i00 + 2] * w00 + lRgb[i10 + 2] * w10 + lRgb[i01 + 2] * w01 + lRgb[i11 + 2] * w11;
 
-        const macroElev = elevA[p00] * w00 + elevA[p10] * w10 + elevA[p01] * w01 + elevA[p11] * w11;
-        const macroRidge = ridgeA[p00] * w00 + ridgeA[p10] * w10 + ridgeA[p01] * w01 + ridgeA[p11] * w11;
-        const macroMoist = moistA[p00] * w00 + moistA[p10] * w10 + moistA[p01] * w01 + moistA[p11] * w11;
-        const macroTemp = tempA[p00] * w00 + tempA[p10] * w10 + tempA[p01] * w01 + tempA[p11] * w11;
-        const sdf = sampleSdfBilinear(sdfA, u, v);
-
-        // Deterministic L1 + L2 cube-sphere tile deltas with uniform level weights (ZERO tile seams!)
-        const useL1 = levelW1 > 0.005;
-        const useL2 = wantL2 && levelW2 > 0.005;
         let w1 = 0;
-        let w2 = 0;
-        if (useL1 || useL2) {
-          tileCache.sample(bx, by, bz, useL1, useL2, ts);
-          w1 = ts.w1 * levelW1 * regGain;
-          w2 = ts.w2 * levelW2 * fineGain;
-        }
+        if (!preview) {
+          const macroElev = elevA[p00] * w00 + elevA[p10] * w10 + elevA[p01] * w01 + elevA[p11] * w11;
+          const macroRidge = ridgeA[p00] * w00 + ridgeA[p10] * w10 + ridgeA[p01] * w01 + ridgeA[p11] * w11;
+          const macroMoist = moistA[p00] * w00 + moistA[p10] * w10 + moistA[p01] * w01 + moistA[p11] * w11;
+          const macroTemp = tempA[p00] * w00 + tempA[p10] * w10 + tempA[p01] * w01 + tempA[p11] * w11;
+          const sdf = sampleSdfBilinear(sdfA, u, v);
 
-        if (isVolcanic) {
-          // --- VOLCANIC MATERIAL SEPARATION: smooth glassy obsidian basins vs rugged cratered continents! ---
-          const actZone = clamp(macroTemp + 0.5, 0, 1);
-          const rugged = smoothstep(0.28, 0.72, actZone);
-          const onLand = sdf >= -0.008;
-
-          // Only evaluate fine tier-1 craters on rugged continents (keeps obsidian basins smooth & distinct!).
-          if (onLand && visCraters && visCraters.length > 0) {
-            evalCraters(bx, by, bz, visCraters, craterDens, craterSz, -1, crOut);
-          } else {
-            crOut.h = 0; crOut.rim = 0; crOut.lava = 0;
+          // Deterministic L1 + L2 cube-sphere tile deltas with uniform level weights (ZERO tile seams!)
+          let w2 = 0;
+          if (useL1 || useL2) {
+            this.tiles.sample(bx, by, bz, useL1, useL2, ts);
+            w1 = ts.w1 * levelW1 * regGain;
+            w2 = ts.w2 * levelW2 * fineGain;
           }
 
-          let emR = emRgb![i00] * w00 + emRgb![i10] * w10 + emRgb![i01] * w01 + emRgb![i11] * w11;
-          let emG = emRgb![i00 + 1] * w00 + emRgb![i10 + 1] * w10 + emRgb![i01 + 1] * w01 + emRgb![i11 + 1] * w11;
-          let emB = emRgb![i00 + 2] * w00 + emRgb![i10 + 2] * w10 + emRgb![i01 + 2] * w01 + emRgb![i11 + 2] * w11;
+          if (isVolcanic) {
+            // --- VOLCANIC MATERIAL SEPARATION: smooth glassy obsidian basins vs rugged cratered continents! ---
+            const actZone = clamp(macroTemp + 0.5, 0, 1);
+            const rugged = smoothstep(0.28, 0.72, actZone);
+            const onLand = sdf >= -0.008;
 
-          const microFrac =
-            (w1 > 0.005 ? Math.pow(clamp(1 - Math.abs(ts.r1 * 2 - 1), 0, 1), 3.6) * 0.62 * w1 : 0) +
-            (w2 > 0.005 ? Math.pow(clamp(1 - Math.abs(ts.r2 * 2 - 1), 0, 1), 4.0) * 0.45 * w2 : 0);
-
-          // Continental height (strong rugged relief + fractures + fine craters)
-          const hVal =
-            (ts.r1 * 0.55 + ts.e1 * 0.45) * (0.34 + 0.66 * rugged) * w1 * 0.64 * contRelief +
-            (ts.r2 * 0.62 + ts.e2 * 0.38) * (0.28 + 0.72 * rugged) * w2 * 0.48 * contRelief +
-            crOut.h * 0.66 * contRelief -
-            microFrac * 0.24 * fracInt;
-
-          const dx = px > 0 ? hVal - prevH : 0;
-          const dy = py > rowStart ? slopeRow[px] - hVal : 0;
-          prevH = hVal;
-          slopeRow[px] = hVal;
-
-          const slopeDot = clamp((-dx * sunPx - dy * sunPy) * 3.4 * mtnInt * contrast, -0.38, 0.38);
-          const rockGrain = (w1 > 0.005 ? (ts.e1 - 0.5) * 0.2 * w1 : 0) + (w2 > 0.005 ? (ts.e2 - 0.5) * 0.22 * w2 : 0);
-          const fracDark = 1 - clamp(microFrac * 0.42 * fracInt, 0, 0.44);
-          const rimLift = crOut.rim * 40;
-
-          // 1. OBSIDIAN BASINS: smooth glassy solidified flow ripples + subtle specular sheen (NO heavy crags!)
-          const smoothFlow =
-            (w1 > 0.005 ? (ts.b1 - 0.5) * 0.22 * w1 * bRough : 0) +
-            (w2 > 0.005 ? (ts.b2 - 0.5) * 0.14 * w2 * bRough : 0);
-          const ndlBasin = nx * sunDirCamera.x + ny * sunDirCamera.y + nz * sunDirCamera.z;
-          const obsSpec =
-            bRefl > 0.01 && ndlBasin > 0.04
-              ? Math.pow(Math.max(0, nx * ohx + ny * ohy + nz * ohz), 18) * bRefl * 46 * clamp(ndlBasin * 2.2, 0, 1)
-              : 0;
-          const oShade = 1 + smoothFlow + slopeDot * 0.18 * bRough;
-          oR = clamp(oR * oShade + obsSpec * 0.88, 0, 255);
-          oG = clamp(oG * oShade + obsSpec * 0.84, 0, 255);
-          oB = clamp(oB * oShade + obsSpec * 0.96, 0, 255);
-
-          // 2. VOLCANIC CONTINENTS: matte dusty basalt, strong mountain ridges, craters, copper streaks
-          const minStreak = w1 > 0.005 ? clamp((ts.v1 - 0.48) * 0.48 * w1, 0, 0.26) : 0;
-          const lShade = (1 + slopeDot + rockGrain * 0.95) * fracDark;
-          lR = lerp(lR * lShade + rimLift, mineralRgb[0], minStreak * 0.56);
-          lG = lerp(lG * lShade + rimLift * 0.72, mineralRgb[1], minStreak * 0.56);
-          lB = lerp(lB * lShade + rimLift * 0.58, mineralRgb[2], minStreak * 0.56);
-          lR = clamp(lR, 0, 255);
-          lG = clamp(lG, 0, 255);
-          lB = clamp(lB, 0, 255);
-
-          // 3. CONSTRAINED HAIRLINE LAVA: restricted to continents & narrow fractured boundary seams!
-          if (actInt > 0.05 && lavaCov > 0.05 && lavaEm > 0.05 && microFrac > 0.54) {
-            const geoGate = smoothstep(-0.024, 0.010, sdf);
-            const zf = smoothstep(0.54, 0.78, actZone) * geoGate;
-            if (zf > 0.01) {
-              const lf = clamp(((microFrac - 0.54) / 0.46) * zf * actInt * lavaEm * (0.58 + 0.82 * lavaCov), 0, 0.95);
-              // Brighter hot core inside darker cooling orange edge
-              const hotCore = smoothstep(0.56, 0.92, lf);
-              emR = Math.min(255, emR + lerp(lavaRgb[0] * 0.78, 255, hotCore) * lf * 1.04);
-              emG = Math.min(255, emG + lerp(lavaRgb[1] * 0.42, 206, hotCore) * lf * 0.92);
-              emB = Math.min(255, emB + lerp(lavaRgb[2] * 0.18, 110, hotCore) * lf * 0.65);
-            }
-          }
-
-          if (emR > 3 || emG > 2) {
-            eBytes[o4] = emR;
-            eBytes[o4 + 1] = emG;
-            eBytes[o4 + 2] = emB;
-            eBytes[o4 + 3] = 255;
-          } else {
-            eBytes[o4 + 3] = 0;
-          }
-        } else if (isGlacial) {
-          // --- GLACIAL MATERIAL SEPARATION: smooth fractured frozen oceans vs high-relief crystalline continents! ---
-          const onLand = sdf >= -0.008;
-          const mtnMask = smoothstep(0.12, 0.52, macroRidge * 1.15 + (macroElev - 0.42) * 0.72);
-          const fineFrac =
-            (w1 > 0.005 ? Math.pow(clamp(1 - Math.abs(ts.r1 * 2 - 1), 0, 1), 4.2) * 0.65 * w1 : 0) +
-            (w2 > 0.005 ? Math.pow(clamp(1 - Math.abs(ts.r2 * 2 - 1), 0, 1), 4.6) * 0.45 * w2 : 0);
-
-          const hVal = onLand
-            ? (ts.r1 * 0.60 + ts.e1 * 0.40) * (0.30 + 0.70 * mtnMask) * w1 * 0.62 * contRelief +
-              (ts.r2 * 0.66 + ts.e2 * 0.34) * (0.26 + 0.74 * mtnMask) * w2 * 0.48 * contRelief
-            : (ts.b1 - 0.5) * 0.14 * w1 * oIceRough + fineFrac * 0.18 * oIceRough;
-
-          const dx = px > 0 ? hVal - prevH : 0;
-          const dy = py > rowStart ? slopeRow[px] - hVal : 0;
-          prevH = hVal;
-          slopeRow[px] = hVal;
-
-          const slopeDot = clamp((-dx * sunPx - dy * sunPy) * 3.3 * mtnInt * contrast, -0.34, 0.34);
-
-          // 1. FROZEN OCEANS: smooth deep compacted ice + non-emissive pressure ridges & dark fissures + subtle crystalline glint!
-          const seaThick = (w1 > 0.005 ? (ts.b1 - 0.5) * 0.24 * w1 : 0) + (w2 > 0.005 ? (ts.b2 - 0.5) * 0.14 * w2 : 0);
-          const ndlIce = nx * sunDirCamera.x + ny * sunDirCamera.y + nz * sunDirCamera.z;
-          const iceSpec =
-            iceRefl > 0.01 && ndlIce > 0.04
-              ? Math.pow(Math.max(0, nx * ohx + ny * ohy + nz * ohz), 16) * iceRefl * 44 * clamp(ndlIce * 2.1, 0, 1)
-              : 0;
-          const leadCrest = clamp((fineFrac - 0.46) * 1.15 * iceFracD, 0, 0.38);
-          const leadDark = clamp((fineFrac - 0.74) * 1.4 * iceFracD, 0, 0.32);
-          const oShade = 1 + seaThick * (0.45 + 0.55 * oIceRough) + slopeDot * 0.22 * oIceRough;
-          oR = clamp(oR * oShade + leadCrest * 34 - leadDark * 26 + iceSpec * 0.78, 0, 255);
-          oG = clamp(oG * oShade + leadCrest * 52 - leadDark * 28 + iceSpec * 0.94, 0, 255);
-          oB = clamp(oB * oShade + leadCrest * 62 - leadDark * 24 + iceSpec * 1.04, 0, 255);
-
-          // 2. GLACIAL CONTINENTS: crisp crystalline rock ridges, glacial valleys, crevasses, diffuse fresh snow!
-          const crev = clamp((fineFrac - 0.48) * 0.9 * iceFracD * (1 - mtnMask * 0.5), 0, 0.42);
-          const rockGrain = (w1 > 0.005 ? (ts.e1 - 0.5) * 0.22 * w1 : 0) + (w2 > 0.005 ? (ts.e2 - 0.5) * 0.20 * w2 : 0);
-          const lShade = 1 + slopeDot + rockGrain * (0.42 + 0.58 * mtnMask);
-          // Subtle cool cyan tint in shaded glacial slopes (approximates subsurface ice scattering!)
-          const subT = clamp(-slopeDot * 0.65, 0, 0.22);
-          lR = clamp(lR * lShade * (1 - subT * 0.45) - crev * 20, 0, 255);
-          lG = clamp(lG * lShade + subT * 10 - crev * 8, 0, 255);
-          lB = clamp(lB * lShade + subT * 22 + crev * 8, 0, 255);
-        } else if (isAbyssal) {
-          // --- DEEP PETROL-TEAL OCEAN (unchanged!) vs WEBXREADER-CLASS MATTE CHARCOAL MOUNTAINS ---
-          const onLand = sdf >= -0.008;
-          const mtnMask = smoothstep(0.10, 0.48, macroRidge * 1.15 + (macroElev - 0.42) * 0.72);
-          const rockMask = smoothstep(0.20, 0.58, macroRidge * 1.1 + Math.max(0, macroElev - 0.44) * 1.2);
-          const offshoreDist = Math.max(0, -sdf);
-          const openSea = smoothstep(0.024, 0.14, offshoreDist);
-
-          // Use SurfaceTileCache's ALREADY-ridged ts.r1/ts.r2 DIRECTLY (just like WebXReader!)
-          // — do NOT fold them with sFold(), which previously flattened ridge crests into mush!
-          const hVal = onLand
-            ? (ts.r1 * 0.64 + ts.e1 * 0.36) * (0.28 + 0.72 * mtnMask) * w1 * 0.72 * contRelief * mtnElev +
-              (ts.r2 * 0.68 + ts.e2 * 0.32) * (0.24 + 0.76 * mtnMask) * w2 * 0.58 * contRelief * fineGeo
-            : 0;
-
-          const dx = onLand && px > 0 ? hVal - prevH : 0;
-          const dy = onLand && py > rowStart ? slopeRow[px] - hVal : 0;
-          prevH = onLand ? hVal : 0;
-          slopeRow[px] = onLand ? hVal : 0;
-
-          // WebXReader-class diffuse directional relief shading (pure matte — ZERO specular on rock!)
-          const slopeDot = onLand
-            ? clamp((-dx * sunPx - dy * sunPy) * 3.1 * mtnInt * contrast, -0.34, 0.34)
-            : 0;
-
-          // 1. DEEP PETROL-TEAL WATER: broad swells, Fresnel grazing reflection & soft #367D82 sheen
-          const roughness = 1 - wSmooth * 0.76;
-          const curWarp = w1 > 0.005 ? (ts.b1 - 0.5) * 1.35 : 0;
-          const swellCoord = (bx * 0.84 + bz * 0.50 + by * 0.22) * 24.0 * wScale + curWarp + wavePhase;
-          // Broad coherent swell group envelope (Miller's Planet long parallel fronts, subtle from orbit!)
-          const envRaw = w1 > 0.005 ? ts.v1 * 0.58 + ts.b1 * 0.42 : 0.5;
-          const waveEnv = openSea * smoothstep(0.50 - wDens * 0.18, 0.88 - wDens * 0.12, envRaw);
-          const primarySwell = Math.sin(swellCoord) * 0.5 + 0.5;
-          const flankSwell = Math.sin(swellCoord * 1.95 + 0.7) * 0.5 + 0.5;
-          const waveBroad = Math.pow(primarySwell, 2.2) * 0.74 + Math.pow(flankSwell, 2.5) * 0.26;
-          const swellSlope = (Math.cos(swellCoord) * 0.74 + Math.cos(swellCoord * 1.95 + 0.7) * 0.26) * waveEnv * wAmp;
-
-          // Subtle directional close-range ocean surface structure (L2 only, suppressed by smoothness!)
-          const ripple =
-            w2 > 0.005
-              ? Math.sin((bx * 0.72 - bz * 0.66) * 72 * wScale + ts.b2 * 2.6 + wavePhase * 1.4) *
-                0.032 * w2 * openSea * (0.35 + 0.65 * roughness)
-              : 0;
-
-          // Barely perceptible submerged optical depth shift
-          const subFine =
-            ((w1 > 0.005 ? (ts.b1 - 0.5) * 0.09 * w1 : 0) + (w2 > 0.005 ? (ts.b2 - 0.5) * 0.07 * w2 : 0)) *
-            subVis *
-            (0.25 + 0.75 * clamp(1 - offshoreDist / 0.28, 0, 1));
-
-          // Water optical response: soft directional specular + subtle grazing-angle Fresnel!
-          const ndlW = nx * sunDirCamera.x + ny * sunDirCamera.y + nz * sunDirCamera.z;
-          const dayVis = clamp(ndlW * 1.85 + 0.10, 0, 1);
-          const fresnel = Math.pow(clamp(1 - nz, 0, 1), 3.0) * dayVis * sRefl * 0.58;
-          const specBase =
-            sRefl > 0.01 && ndlW > 0.02
-              ? Math.pow(Math.max(0, nx * ohx + ny * ohy + nz * ohz + swellSlope * 0.095), 14) *
-                sRefl * 36 * clamp(ndlW * 1.9, 0, 1) * (0.78 + 0.22 * wSmooth)
-              : 0;
-
-          const oShade = clamp(
-            1 +
-              subFine +
-              swellSlope * (0.088 + 0.032 * w2) +
-              ripple +
-              (w1 > 0.005 ? (ts.v1 - 0.5) * 0.052 * curInt * roughness : 0),
-            0.84,
-            1.18,
-          );
-          // Soft blend of grazing Fresnel + wave crest sheen toward restrained reflection #47858A (71, 133, 138)
-          const reflMix = clamp(waveBroad * waveEnv * wAmp * 0.14 * dayVis + fresnel, 0, 0.34);
-          oR = clamp(lerp(oR * oShade, 71, reflMix) + specBase * 0.54, 0, 255);
-          oG = clamp(lerp(oG * oShade, 133, reflMix) + specBase * 0.86, 0, 255);
-          oB = clamp(lerp(oB * oShade, 138, reflMix) + specBase * 0.90, 0, 255);
-
-          // 2. ANCIENT MATTE ROCK: WebXReader-class multiscale ridge/erosion relief, ZERO metallic glare!
-          if (onLand && (w1 > 0.005 || w2 > 0.005)) {
-            const ridgeCrest =
-              ((ts.r1 - 0.46) * 0.62 * w1 + (ts.r2 - 0.45) * 0.56 * w2 * fineGeo) *
-              mtnMask * (0.75 + 0.25 * ridgeSharp);
-            const erodeVal =
-              ((ts.e1 - 0.5) * 0.46 * w1 + (ts.e2 - 0.5) * 0.48 * w2 * fineGeo) *
-              (0.28 + 0.72 * rockMask) * cRough * erInt;
-            const shade = clamp(1 + slopeDot + erodeVal * 0.16 * contrast + ridgeCrest * 0.14, 0.56, 1.22);
-            lR *= shade;
-            lG *= shade;
-            lB *= shade;
-
-            // Cool deep charcoal shadowing inside mountain erosion chutes & valleys (never black holes!)
-            if (rockMask > 0.12 && ridgeCrest < -0.02) {
-              const dark = clamp(-ridgeCrest * rockMask * 0.64 * gShadow * (0.7 + 0.3 * valleyDepth), 0, 0.28);
-              lR *= 1 - dark;
-              lG *= 1 - dark * 0.96;
-              lB *= 1 - dark * 0.90;
+            // Only evaluate fine tier-1 craters on rugged continents (keeps obsidian basins smooth & distinct!).
+            if (onLand && visCraters && visCraters.length > 0) {
+              evalCraters(bx, by, bz, visCraters, craterDens, craterSz, -1, crOut);
+            } else {
+              crOut.h = 0; crOut.rim = 0; crOut.lava = 0;
             }
 
-            // Very restrained matte mineral exposure strictly on highest fine crests (#707A7C max!)
-            if (w2 > 0.005 && macroElev + macroRidge * 0.45 > 0.56) {
-              const crest = smoothstep(0.60, 0.90, ts.r1 * 0.46 + ts.r2 * 0.54) * w2 * mtnMask * fineGeo;
-              const minL = clamp(crest * 0.18, 0, 0.18);
-              lR = lerp(lR, mineralRgb[0], minL);
-              lG = lerp(lG, mineralRgb[1], minL);
-              lB = lerp(lB, mineralRgb[2], minL);
-            }
+            let emR = emRgb![i00] * w00 + emRgb![i10] * w10 + emRgb![i01] * w01 + emRgb![i11] * w11;
+            let emG = emRgb![i00 + 1] * w00 + emRgb![i10 + 1] * w10 + emRgb![i01 + 1] * w01 + emRgb![i11 + 1] * w11;
+            let emB = emRgb![i00 + 2] * w00 + emRgb![i10 + 2] * w10 + emRgb![i01 + 2] * w01 + emRgb![i11 + 2] * w11;
 
+            const microFrac =
+              (w1 > 0.005 ? Math.pow(clamp(1 - Math.abs(ts.r1 * 2 - 1), 0, 1), 3.6) * 0.62 * w1 : 0) +
+              (w2 > 0.005 ? Math.pow(clamp(1 - Math.abs(ts.r2 * 2 - 1), 0, 1), 4.0) * 0.45 * w2 : 0);
+
+            // Continental height (strong rugged relief + fractures + fine craters)
+            const hVal =
+              (ts.r1 * 0.55 + ts.e1 * 0.45) * (0.34 + 0.66 * rugged) * w1 * 0.64 * contRelief +
+              (ts.r2 * 0.62 + ts.e2 * 0.38) * (0.28 + 0.72 * rugged) * w2 * 0.48 * contRelief +
+              crOut.h * 0.66 * contRelief -
+              microFrac * 0.24 * fracInt;
+
+            const dx = px > 0 ? hVal - prevH : 0;
+            const dy = py > 0 ? slopeRow[px] - hVal : 0;
+            prevH = hVal;
+            slopeRow[px] = hVal;
+
+            const slopeDot = clamp((-dx * sunPx - dy * sunPy) * 3.4 * mtnInt * contrast, -0.38, 0.38);
+            const rockGrain = (w1 > 0.005 ? (ts.e1 - 0.5) * 0.2 * w1 : 0) + (w2 > 0.005 ? (ts.e2 - 0.5) * 0.22 * w2 : 0);
+            const fracDark = 1 - clamp(microFrac * 0.42 * fracInt, 0, 0.44);
+            const rimLift = crOut.rim * 40;
+
+            // 1. OBSIDIAN BASINS: smooth glassy solidified flow ripples + subtle specular sheen (NO heavy crags!)
+            const smoothFlow =
+              (w1 > 0.005 ? (ts.b1 - 0.5) * 0.22 * w1 * bRough : 0) +
+              (w2 > 0.005 ? (ts.b2 - 0.5) * 0.14 * w2 * bRough : 0);
+            const ndlBasin = nx * sunDirCamera.x + ny * sunDirCamera.y + nz * sunDirCamera.z;
+            const obsSpec =
+              bRefl > 0.01 && ndlBasin > 0.04
+                ? Math.pow(Math.max(0, nx * ohx + ny * ohy + nz * ohz), 18) * bRefl * 46 * clamp(ndlBasin * 2.2, 0, 1)
+                : 0;
+            const oShade = 1 + smoothFlow + slopeDot * 0.18 * bRough;
+            oR = clamp(oR * oShade + obsSpec * 0.88, 0, 255);
+            oG = clamp(oG * oShade + obsSpec * 0.84, 0, 255);
+            oB = clamp(oB * oShade + obsSpec * 0.96, 0, 255);
+
+            // 2. VOLCANIC CONTINENTS: matte dusty basalt, strong mountain ridges, craters, copper streaks
+            const minStreak = w1 > 0.005 ? clamp((ts.v1 - 0.48) * 0.48 * w1, 0, 0.26) : 0;
+            const lShade = (1 + slopeDot + rockGrain * 0.95) * fracDark;
+            lR = lerp(lR * lShade + rimLift, mineralRgb[0], minStreak * 0.56);
+            lG = lerp(lG * lShade + rimLift * 0.72, mineralRgb[1], minStreak * 0.56);
+            lB = lerp(lB * lShade + rimLift * 0.58, mineralRgb[2], minStreak * 0.56);
             lR = clamp(lR, 0, 255);
             lG = clamp(lG, 0, 255);
             lB = clamp(lB, 0, 255);
-          }
-          void oBright;
-        } else if (isAlien) {
-          // --- BLUE-GREEN OCEAN + CRIMSON MARINE BLOOM FILAMENTS vs NATURAL GREEN/GRAY-BROWN MOUNTAINS ---
-          const onLand = sdf >= -0.008;
-          const offshoreDist = Math.max(0, -sdf);
 
-          if (!onLand && (w1 > 0.005 || w2 > 0.005)) {
-            const shelfZ = clamp(1 - offshoreDist / 0.14, 0, 1);
-            const bDelta = (ts.b1 - 0.5) * 0.42 * w1 + (ts.b2 - 0.5) * 0.30 * w2;
-            const oShift = 1 + bDelta * (0.05 + 0.11 * shelfZ);
-
-            // Detect crimson bloom presence straight from L0 ocean RGB (ZERO extra memory!)
-            // and sharpen organic filamentous red-tide detail ONLY inside blooms at L1/L2!
-            const bloomSig = clamp((oR - oG) / 52, 0, 1);
-            if (bloomSig > 0.04) {
-              const fil1 = (ts.b1 - 0.46) * 0.65 * w1;
-              const fil2 = (ts.r2 - 0.48) * 0.58 * w2;
-              const fMod = (fil1 + fil2) * bloomSig;
-              // Positive filaments concentrate toward #571F2C/#A72D40; troughs diffuse softly!
-              const coreBoost = clamp(fMod * 0.55, -0.22, 0.36);
-              if (coreBoost > 0) {
-                oR = lerp(oR, 167, coreBoost * 0.55);
-                oG = lerp(oG, 45, coreBoost * 0.50);
-                oB = lerp(oB, 64, coreBoost * 0.42);
-              } else {
-                const backT = clamp(-coreBoost * 1.15, 0, 0.32);
-                oR = lerp(oR, 35, backT);
-                oG = lerp(oG, 85, backT);
-                oB = lerp(oB, 96, backT);
+            // 3. CONSTRAINED HAIRLINE LAVA: restricted to continents & narrow fractured boundary seams!
+            if (actInt > 0.05 && lavaCov > 0.05 && lavaEm > 0.05 && microFrac > 0.54) {
+              const geoGate = smoothstep(-0.024, 0.010, sdf);
+              const zf = smoothstep(0.54, 0.78, actZone) * geoGate;
+              if (zf > 0.01) {
+                const lf = clamp(((microFrac - 0.54) / 0.46) * zf * actInt * lavaEm * (0.58 + 0.82 * lavaCov), 0, 0.95);
+                // Brighter hot core inside darker cooling orange edge
+                const hotCore = smoothstep(0.56, 0.92, lf);
+                emR = Math.min(255, emR + lerp(lavaRgb[0] * 0.78, 255, hotCore) * lf * 1.04);
+                emG = Math.min(255, emG + lerp(lavaRgb[1] * 0.42, 206, hotCore) * lf * 0.92);
+                emB = Math.min(255, emB + lerp(lavaRgb[2] * 0.18, 110, hotCore) * lf * 0.65);
               }
             }
 
-            // Soft blue-green Fresnel grazing sheen (restrained, non-glossy water response)
-            const ndlA = nx * sunDirCamera.x + ny * sunDirCamera.y + nz * sunDirCamera.z;
-            const dayA = clamp(ndlA * 1.85 + 0.08, 0, 1);
-            const fresA = Math.pow(clamp(1 - nz, 0, 1), 3.1) * dayA * sRefl * 0.46;
-            oR = clamp(lerp(oR * oShift, 71, fresA), 0, 255);
-            oG = clamp(lerp(oG * oShift, 126, fresA), 0, 255);
-            oB = clamp(lerp(oB * oShift, 122, fresA), 0, 255);
-          }
+            if (emR > 3 || emG > 2) {
+              eBytes![o4] = emR;
+              eBytes![o4 + 1] = emG;
+              eBytes![o4 + 2] = emB;
+              eBytes![o4 + 3] = 255;
+            } else {
+              eBytes![o4 + 3] = 0;
+            }
+          } else if (isGlacial) {
+            // --- GLACIAL MATERIAL SEPARATION: smooth fractured frozen oceans vs high-relief crystalline continents! ---
+            const onLand = sdf >= -0.008;
+            const mtnMask = smoothstep(0.12, 0.52, macroRidge * 1.15 + (macroElev - 0.42) * 0.72);
+            const fineFrac =
+              (w1 > 0.005 ? Math.pow(clamp(1 - Math.abs(ts.r1 * 2 - 1), 0, 1), 4.2) * 0.65 * w1 : 0) +
+              (w2 > 0.005 ? Math.pow(clamp(1 - Math.abs(ts.r2 * 2 - 1), 0, 1), 4.6) * 0.45 * w2 : 0);
 
-          // WebXReader-class crisp multiscale terrain relief (separated from biome coloration!)
-          const mtnMask = smoothstep(0.10, 0.48, macroRidge * 1.15 + (macroElev - 0.42) * 0.72);
-          const vegMask = smoothstep(0.36, 0.72, macroMoist) * (1 - mtnMask * 0.62);
-          const rockMask = smoothstep(0.22, 0.60, macroRidge * 1.1 + Math.max(0, macroElev - 0.46) * 1.2);
+            const hVal = onLand
+              ? (ts.r1 * 0.60 + ts.e1 * 0.40) * (0.30 + 0.70 * mtnMask) * w1 * 0.62 * contRelief +
+                (ts.r2 * 0.66 + ts.e2 * 0.34) * (0.26 + 0.74 * mtnMask) * w2 * 0.48 * contRelief
+              : (ts.b1 - 0.5) * 0.14 * w1 * oIceRough + fineFrac * 0.18 * oIceRough;
 
-          const hVal = onLand
-            ? (ts.r1 * 0.64 + ts.e1 * 0.36) * (0.28 + 0.72 * mtnMask) * w1 * 0.72 +
-              (ts.r2 * 0.68 + ts.e2 * 0.32) * (0.24 + 0.76 * mtnMask) * w2 * 0.58
-            : 0;
-          const dx = onLand && px > 0 ? hVal - prevH : 0;
-          const dy = onLand && py > rowStart ? slopeRow[px] - hVal : 0;
-          prevH = onLand ? hVal : 0;
-          slopeRow[px] = onLand ? hVal : 0;
+            const dx = px > 0 ? hVal - prevH : 0;
+            const dy = py > 0 ? slopeRow[px] - hVal : 0;
+            prevH = hVal;
+            slopeRow[px] = hVal;
 
-          if (onLand && (w1 > 0.005 || w2 > 0.005)) {
-            const slopeDot = clamp((-dx * sunPx - dy * sunPy) * 3.15 * mtnInt * contrast, -0.34, 0.34);
-            const ridgeCrest = ((ts.r1 - 0.46) * 0.62 * w1 + (ts.r2 - 0.45) * 0.56 * w2) * mtnMask;
-            const erodeVal = ((ts.e1 - 0.5) * 0.48 * w1 + (ts.e2 - 0.5) * 0.48 * w2) * (0.3 + 0.7 * rockMask);
-            const vegVal = ((ts.v1 - 0.5) * 0.36 * w1 + (ts.v2 - 0.5) * 0.28 * w2) * vegMask;
+            const slopeDot = clamp((-dx * sunPx - dy * sunPy) * 3.3 * mtnInt * contrast, -0.34, 0.34);
 
-            const shade = clamp(1 + slopeDot + erodeVal * 0.16 * contrast + ridgeCrest * 0.14, 0.58, 1.24);
-            // Keep lush green free of yellow cast!
-            lR = lR * shade - vegVal * 10;
-            lG = lG * shade + vegVal * 11;
-            lB = lB * shade - vegVal * 4;
+            // 1. FROZEN OCEANS: smooth deep compacted ice + non-emissive pressure ridges & dark fissures + subtle crystalline glint!
+            const seaThick = (w1 > 0.005 ? (ts.b1 - 0.5) * 0.24 * w1 : 0) + (w2 > 0.005 ? (ts.b2 - 0.5) * 0.14 * w2 : 0);
+            const ndlIce = nx * sunDirCamera.x + ny * sunDirCamera.y + nz * sunDirCamera.z;
+            const iceSpec =
+              iceRefl > 0.01 && ndlIce > 0.04
+                ? Math.pow(Math.max(0, nx * ohx + ny * ohy + nz * ohz), 16) * iceRefl * 44 * clamp(ndlIce * 2.1, 0, 1)
+                : 0;
+            const leadCrest = clamp((fineFrac - 0.46) * 1.15 * iceFracD, 0, 0.38);
+            const leadDark = clamp((fineFrac - 0.74) * 1.4 * iceFracD, 0, 0.32);
+            const oShade = 1 + seaThick * (0.45 + 0.55 * oIceRough) + slopeDot * 0.22 * oIceRough;
+            oR = clamp(oR * oShade + leadCrest * 34 - leadDark * 26 + iceSpec * 0.78, 0, 255);
+            oG = clamp(oG * oShade + leadCrest * 52 - leadDark * 28 + iceSpec * 0.94, 0, 255);
+            oB = clamp(oB * oShade + leadCrest * 62 - leadDark * 24 + iceSpec * 1.04, 0, 255);
 
+            // 2. GLACIAL CONTINENTS: crisp crystalline rock ridges, glacial valleys, crevasses, diffuse fresh snow!
+            const crev = clamp((fineFrac - 0.48) * 0.9 * iceFracD * (1 - mtnMask * 0.5), 0, 0.42);
+            const rockGrain = (w1 > 0.005 ? (ts.e1 - 0.5) * 0.22 * w1 : 0) + (w2 > 0.005 ? (ts.e2 - 0.5) * 0.20 * w2 : 0);
+            const lShade = 1 + slopeDot + rockGrain * (0.42 + 0.58 * mtnMask);
+            // Subtle cool cyan tint in shaded glacial slopes (approximates subsurface ice scattering!)
+            const subT = clamp(-slopeDot * 0.65, 0, 0.22);
+            lR = clamp(lR * lShade * (1 - subT * 0.45) - crev * 20, 0, 255);
+            lG = clamp(lG * lShade + subT * 10 - crev * 8, 0, 255);
+            lB = clamp(lB * lShade + subT * 22 + crev * 8, 0, 255);
+          } else if (isAbyssal) {
+            // --- DEEP PETROL-TEAL OCEAN (unchanged!) vs WEBXREADER-CLASS MATTE CHARCOAL MOUNTAINS ---
+            const onLand = sdf >= -0.008;
+            const mtnMask = smoothstep(0.10, 0.48, macroRidge * 1.15 + (macroElev - 0.42) * 0.72);
+            const rockMask = smoothstep(0.20, 0.58, macroRidge * 1.1 + Math.max(0, macroElev - 0.44) * 1.2);
+            const offshoreDist = Math.max(0, -sdf);
+            const openSea = smoothstep(0.024, 0.14, offshoreDist);
+
+            // Use SurfaceTileCache's ALREADY-ridged ts.r1/ts.r2 DIRECTLY (just like WebXReader!)
+            // — do NOT fold them with sFold(), which previously flattened ridge crests into mush!
+            const hVal = onLand
+              ? (ts.r1 * 0.64 + ts.e1 * 0.36) * (0.28 + 0.72 * mtnMask) * w1 * 0.72 * contRelief * mtnElev +
+                (ts.r2 * 0.68 + ts.e2 * 0.32) * (0.24 + 0.76 * mtnMask) * w2 * 0.58 * contRelief * fineGeo
+              : 0;
+
+            const dx = onLand && px > 0 ? hVal - prevH : 0;
+            const dy = onLand && py > 0 ? slopeRow[px] - hVal : 0;
+            prevH = onLand ? hVal : 0;
+            slopeRow[px] = onLand ? hVal : 0;
+
+            // WebXReader-class diffuse directional relief shading (pure matte — ZERO specular on rock!)
+            const slopeDot = onLand
+              ? clamp((-dx * sunPx - dy * sunPy) * 3.1 * mtnInt * contrast, -0.34, 0.34)
+              : 0;
+
+            // 1. DEEP PETROL-TEAL WATER: broad swells, Fresnel grazing reflection & soft #367D82 sheen
+            const roughness = 1 - wSmooth * 0.76;
+            const curWarp = w1 > 0.005 ? (ts.b1 - 0.5) * 1.35 : 0;
+            const swellCoord = (bx * 0.84 + bz * 0.50 + by * 0.22) * 24.0 * wScale + curWarp + wavePhase;
+            // Broad coherent swell group envelope (Miller's Planet long parallel fronts, subtle from orbit!)
+            const envRaw = w1 > 0.005 ? ts.v1 * 0.58 + ts.b1 * 0.42 : 0.5;
+            const waveEnv = openSea * smoothstep(0.50 - wDens * 0.18, 0.88 - wDens * 0.12, envRaw);
+            const primarySwell = Math.sin(swellCoord) * 0.5 + 0.5;
+            const flankSwell = Math.sin(swellCoord * 1.95 + 0.7) * 0.5 + 0.5;
+            const waveBroad = Math.pow(primarySwell, 2.2) * 0.74 + Math.pow(flankSwell, 2.5) * 0.26;
+            const swellSlope = (Math.cos(swellCoord) * 0.74 + Math.cos(swellCoord * 1.95 + 0.7) * 0.26) * waveEnv * wAmp;
+
+            // Subtle directional close-range ocean surface structure (L2 only, suppressed by smoothness!)
+            const ripple =
+              w2 > 0.005
+                ? Math.sin((bx * 0.72 - bz * 0.66) * 72 * wScale + ts.b2 * 2.6 + wavePhase * 1.4) *
+                  0.032 * w2 * openSea * (0.35 + 0.65 * roughness)
+                : 0;
+
+            // Barely perceptible submerged optical depth shift
+            const subFine =
+              ((w1 > 0.005 ? (ts.b1 - 0.5) * 0.09 * w1 : 0) + (w2 > 0.005 ? (ts.b2 - 0.5) * 0.07 * w2 : 0)) *
+              subVis *
+              (0.25 + 0.75 * clamp(1 - offshoreDist / 0.28, 0, 1));
+
+            // Water optical response: soft directional specular + subtle grazing-angle Fresnel!
+            const ndlW = nx * sunDirCamera.x + ny * sunDirCamera.y + nz * sunDirCamera.z;
+            const dayVis = clamp(ndlW * 1.85 + 0.10, 0, 1);
+            const fresnel = Math.pow(clamp(1 - nz, 0, 1), 3.0) * dayVis * sRefl * 0.58;
+            const specBase =
+              sRefl > 0.01 && ndlW > 0.02
+                ? Math.pow(Math.max(0, nx * ohx + ny * ohy + nz * ohz + swellSlope * 0.095), 14) *
+                  sRefl * 36 * clamp(ndlW * 1.9, 0, 1) * (0.78 + 0.22 * wSmooth)
+                : 0;
+
+            const oShade = clamp(
+              1 +
+                subFine +
+                swellSlope * (0.088 + 0.032 * w2) +
+                ripple +
+                (w1 > 0.005 ? (ts.v1 - 0.5) * 0.052 * curInt * roughness : 0),
+              0.84,
+              1.18,
+            );
+            // Soft blend of grazing Fresnel + wave crest sheen toward restrained reflection #47858A (71, 133, 138)
+            const reflMix = clamp(waveBroad * waveEnv * wAmp * 0.14 * dayVis + fresnel, 0, 0.34);
+            oR = clamp(lerp(oR * oShade, 71, reflMix) + specBase * 0.54, 0, 255);
+            oG = clamp(lerp(oG * oShade, 133, reflMix) + specBase * 0.86, 0, 255);
+            oB = clamp(lerp(oB * oShade, 138, reflMix) + specBase * 0.90, 0, 255);
+
+            // 2. ANCIENT MATTE ROCK: WebXReader-class multiscale ridge/erosion relief, ZERO metallic glare!
+            if (onLand && (w1 > 0.005 || w2 > 0.005)) {
+              const ridgeCrest =
+                ((ts.r1 - 0.46) * 0.62 * w1 + (ts.r2 - 0.45) * 0.56 * w2 * fineGeo) *
+                mtnMask * (0.75 + 0.25 * ridgeSharp);
+              const erodeVal =
+                ((ts.e1 - 0.5) * 0.46 * w1 + (ts.e2 - 0.5) * 0.48 * w2 * fineGeo) *
+                (0.28 + 0.72 * rockMask) * cRough * erInt;
+              const shade = clamp(1 + slopeDot + erodeVal * 0.16 * contrast + ridgeCrest * 0.14, 0.56, 1.22);
+              lR *= shade;
+              lG *= shade;
+              lB *= shade;
+
+              // Cool deep charcoal shadowing inside mountain erosion chutes & valleys (never black holes!)
+              if (rockMask > 0.12 && ridgeCrest < -0.02) {
+                const dark = clamp(-ridgeCrest * rockMask * 0.64 * gShadow * (0.7 + 0.3 * valleyDepth), 0, 0.28);
+                lR *= 1 - dark;
+                lG *= 1 - dark * 0.96;
+                lB *= 1 - dark * 0.90;
+              }
+
+              // Very restrained matte mineral exposure strictly on highest fine crests (#707A7C max!)
+              if (w2 > 0.005 && macroElev + macroRidge * 0.45 > 0.56) {
+                const crest = smoothstep(0.60, 0.90, ts.r1 * 0.46 + ts.r2 * 0.54) * w2 * mtnMask * fineGeo;
+                const minL = clamp(crest * 0.18, 0, 0.18);
+                lR = lerp(lR, mineralRgb[0], minL);
+                lG = lerp(lG, mineralRgb[1], minL);
+                lB = lerp(lB, mineralRgb[2], minL);
+              }
+
+              lR = clamp(lR, 0, 255);
+              lG = clamp(lG, 0, 255);
+              lB = clamp(lB, 0, 255);
+            }
+            void oBright;
+          } else if (isAlien) {
+            // --- BLUE-GREEN OCEAN + CRIMSON MARINE BLOOM FILAMENTS vs NATURAL GREEN/GRAY-BROWN MOUNTAINS ---
+            const onLand = sdf >= -0.008;
+            const offshoreDist = Math.max(0, -sdf);
+
+            if (!onLand && (w1 > 0.005 || w2 > 0.005)) {
+              const shelfZ = clamp(1 - offshoreDist / 0.14, 0, 1);
+              const bDelta = (ts.b1 - 0.5) * 0.42 * w1 + (ts.b2 - 0.5) * 0.30 * w2;
+              const oShift = 1 + bDelta * (0.05 + 0.11 * shelfZ);
+
+              // Detect crimson bloom presence straight from L0 ocean RGB (ZERO extra memory!)
+              // and sharpen organic filamentous red-tide detail ONLY inside blooms at L1/L2!
+              const bloomSig = clamp((oR - oG) / 52, 0, 1);
+              if (bloomSig > 0.04) {
+                const fil1 = (ts.b1 - 0.46) * 0.65 * w1;
+                const fil2 = (ts.r2 - 0.48) * 0.58 * w2;
+                const fMod = (fil1 + fil2) * bloomSig;
+                // Positive filaments concentrate toward #571F2C/#A72D40; troughs diffuse softly!
+                const coreBoost = clamp(fMod * 0.55, -0.22, 0.36);
+                if (coreBoost > 0) {
+                  oR = lerp(oR, 167, coreBoost * 0.55);
+                  oG = lerp(oG, 45, coreBoost * 0.50);
+                  oB = lerp(oB, 64, coreBoost * 0.42);
+                } else {
+                  const backT = clamp(-coreBoost * 1.15, 0, 0.32);
+                  oR = lerp(oR, 35, backT);
+                  oG = lerp(oG, 85, backT);
+                  oB = lerp(oB, 96, backT);
+                }
+              }
+
+              // Soft blue-green Fresnel grazing sheen (restrained, non-glossy water response)
+              const ndlA = nx * sunDirCamera.x + ny * sunDirCamera.y + nz * sunDirCamera.z;
+              const dayA = clamp(ndlA * 1.85 + 0.08, 0, 1);
+              const fresA = Math.pow(clamp(1 - nz, 0, 1), 3.1) * dayA * sRefl * 0.46;
+              oR = clamp(lerp(oR * oShift, 71, fresA), 0, 255);
+              oG = clamp(lerp(oG * oShift, 126, fresA), 0, 255);
+              oB = clamp(lerp(oB * oShift, 122, fresA), 0, 255);
+            }
+
+            // WebXReader-class crisp multiscale terrain relief (separated from biome coloration!)
+            const mtnMask = smoothstep(0.10, 0.48, macroRidge * 1.15 + (macroElev - 0.42) * 0.72);
+            const vegMask = smoothstep(0.36, 0.72, macroMoist) * (1 - mtnMask * 0.62);
+            const rockMask = smoothstep(0.22, 0.60, macroRidge * 1.1 + Math.max(0, macroElev - 0.46) * 1.2);
+
+            const hVal = onLand
+              ? (ts.r1 * 0.64 + ts.e1 * 0.36) * (0.28 + 0.72 * mtnMask) * w1 * 0.72 +
+                (ts.r2 * 0.68 + ts.e2 * 0.32) * (0.24 + 0.76 * mtnMask) * w2 * 0.58
+              : 0;
+            const dx = onLand && px > 0 ? hVal - prevH : 0;
+            const dy = onLand && py > 0 ? slopeRow[px] - hVal : 0;
+            prevH = onLand ? hVal : 0;
+            slopeRow[px] = onLand ? hVal : 0;
+
+            if (onLand && (w1 > 0.005 || w2 > 0.005)) {
+              const slopeDot = clamp((-dx * sunPx - dy * sunPy) * 3.15 * mtnInt * contrast, -0.34, 0.34);
+              const ridgeCrest = ((ts.r1 - 0.46) * 0.62 * w1 + (ts.r2 - 0.45) * 0.56 * w2) * mtnMask;
+              const erodeVal = ((ts.e1 - 0.5) * 0.48 * w1 + (ts.e2 - 0.5) * 0.48 * w2) * (0.3 + 0.7 * rockMask);
+              const vegVal = ((ts.v1 - 0.5) * 0.36 * w1 + (ts.v2 - 0.5) * 0.28 * w2) * vegMask;
+
+              const shade = clamp(1 + slopeDot + erodeVal * 0.16 * contrast + ridgeCrest * 0.14, 0.58, 1.24);
+              // Keep lush green free of yellow cast!
+              lR = lR * shade - vegVal * 10;
+              lG = lG * shade + vegVal * 11;
+              lB = lB * shade - vegVal * 4;
+
+              if (rockMask > 0.12 && ridgeCrest < -0.02) {
+                const dark = clamp(-ridgeCrest * rockMask * 0.60, 0, 0.26);
+                lR *= 1 - dark;
+                lG *= 1 - dark * 0.96;
+                lB *= 1 - dark * 0.92;
+              }
+
+              lR = clamp(lR, 0, 255);
+              lG = clamp(lG, 0, 255);
+              lB = clamp(lB, 0, 255);
+            }
+          } else if (w1 > 0.005 || w2 > 0.005) {
+            // --- OCEAN & COASTAL SHOAL CONDITIONING ---
+            if (sdf < 0.03) {
+              const shelfZone = clamp(1 - Math.max(0, -sdf) / 0.14, 0, 1);
+              const bDelta = ((ts.b1 - 0.5) * 0.65 * w1 + (ts.b2 - 0.5) * 0.45 * w2);
+              const oShift = 1 + bDelta * (0.14 + 0.22 * shelfZone);
+              oR = clamp(oR * oShift + shelfZone * bDelta * 14, 0, 255);
+              oG = clamp(oG * oShift + shelfZone * bDelta * 22, 0, 255);
+              oB = clamp(oB * oShift + shelfZone * bDelta * 16, 0, 255);
+            }
+
+            // --- LAND CONDITIONED ON MACRO BIOME, MOUNTAINS & ELEVATION ---
+            const mtnMask = smoothstep(0.10, 0.48, macroRidge * 1.15 + (macroElev - 0.42) * 0.72);
+            const vegMask = smoothstep(0.38, 0.72, macroMoist) * (1 - mtnMask * 0.62);
+            const rockMask = smoothstep(0.24, 0.62, macroRidge * 1.1 + Math.max(0, macroElev - 0.48) * 1.2);
+
+            // Combined micro-elevation signal for fast directional ridge hillshading
+            const hVal =
+              (ts.r1 * 0.64 + ts.e1 * 0.36) * (0.28 + 0.72 * mtnMask) * w1 * 0.68 +
+              (ts.r2 * 0.68 + ts.e2 * 0.32) * (0.22 + 0.78 * mtnMask) * w2 * 0.52;
+
+            // Finite-difference slope along screen X/Y (zero extra noise lookups!)
+            const dx = px > 0 ? hVal - prevH : 0;
+            const dy = py > 0 ? slopeRow[px] - hVal : 0;
+            prevH = hVal;
+            slopeRow[px] = hVal;
+
+            // Sun-aligned relief shading on secondary & fine mountain chains + valleys
+            const slopeDot = clamp((-dx * sunPx - dy * sunPy) * 3.1 * mtnInt * contrast, -0.34, 0.34);
+            const ridgeCrest = ((ts.r1 - 0.46) * 0.62 * w1 + (ts.r2 - 0.45) * 0.52 * w2) * mtnMask;
+            const erodeVal = ((ts.e1 - 0.5) * 0.48 * w1 + (ts.e2 - 0.5) * 0.44 * w2) * (0.3 + 0.7 * rockMask);
+            const vegVal = ((ts.v1 - 0.5) * 0.42 * w1 + (ts.v2 - 0.5) * 0.32 * w2) * vegMask;
+
+            // Subtle natural color modulation (never digital noise!)
+            const shade = 1 + slopeDot + erodeVal * 0.16 * contrast + ridgeCrest * 0.14;
+            lR = lR * shade - vegVal * 18;
+            lG = lG * shade + vegVal * 12;
+            lB = lB * shade - vegVal * 10;
+
+            // Subtle cool-rock darkening in deep mountain erosion chutes
             if (rockMask > 0.12 && ridgeCrest < -0.02) {
-              const dark = clamp(-ridgeCrest * rockMask * 0.60, 0, 0.26);
+              const dark = clamp(-ridgeCrest * rockMask * 0.55, 0, 0.22);
               lR *= 1 - dark;
               lG *= 1 - dark * 0.96;
-              lB *= 1 - dark * 0.92;
+              lB *= 1 - dark * 0.88;
+            }
+
+            // Fine localized snow ledges strictly along high cool alpine ridges
+            const latNorm = Math.abs(Math.asin(absBy)) / HALF_PI;
+            const approxTemp = clamp(1 - Math.pow(latNorm, 1.35) * 1.15 - macroElev * 0.42 + macroTemp * 0.18, 0, 1);
+            const snowLine = snowThr - 0.08;
+            if (approxTemp < 0.52 && macroElev + macroRidge * 0.45 > snowLine) {
+              const crest = smoothstep(0.56, 0.86, (ts.r1 * 0.48 + ts.r2 * 0.52)) * w2 * mtnMask;
+              const sn = clamp(crest * smoothstep(0.52, 0.24, approxTemp) * 0.62, 0, 0.62);
+              lR = lerp(lR, snowRgb[0], sn);
+              lG = lerp(lG, snowRgb[1], sn);
+              lB = lerp(lB, snowRgb[2], sn);
             }
 
             lR = clamp(lR, 0, 255);
             lG = clamp(lG, 0, 255);
             lB = clamp(lB, 0, 255);
+          } else {
+            slopeRow[px] = 0;
+            prevH = 0;
           }
-        } else if (w1 > 0.005 || w2 > 0.005) {
-          // --- OCEAN & COASTAL SHOAL CONDITIONING ---
-          if (sdf < 0.03) {
-            const shelfZone = clamp(1 - Math.max(0, -sdf) / 0.14, 0, 1);
-            const bDelta = ((ts.b1 - 0.5) * 0.65 * w1 + (ts.b2 - 0.5) * 0.45 * w2);
-            const oShift = 1 + bDelta * (0.14 + 0.22 * shelfZone);
-            oR = clamp(oR * oShift + shelfZone * bDelta * 14, 0, 255);
-            oG = clamp(oG * oShift + shelfZone * bDelta * 22, 0, 255);
-            oB = clamp(oB * oShift + shelfZone * bDelta * 16, 0, 255);
+        } else if (eBytes && emRgb) {
+          for (let channel = 0; channel < 3; channel++) {
+            eBytes[o4 + channel] = emRgb[i00 + channel] * w00 + emRgb[i10 + channel] * w10 +
+              emRgb[i01 + channel] * w01 + emRgb[i11 + channel] * w11;
           }
-
-          // --- LAND CONDITIONED ON MACRO BIOME, MOUNTAINS & ELEVATION ---
-          const mtnMask = smoothstep(0.10, 0.48, macroRidge * 1.15 + (macroElev - 0.42) * 0.72);
-          const vegMask = smoothstep(0.38, 0.72, macroMoist) * (1 - mtnMask * 0.62);
-          const rockMask = smoothstep(0.24, 0.62, macroRidge * 1.1 + Math.max(0, macroElev - 0.48) * 1.2);
-
-          // Combined micro-elevation signal for fast directional ridge hillshading
-          const hVal =
-            (ts.r1 * 0.64 + ts.e1 * 0.36) * (0.28 + 0.72 * mtnMask) * w1 * 0.68 +
-            (ts.r2 * 0.68 + ts.e2 * 0.32) * (0.22 + 0.78 * mtnMask) * w2 * 0.52;
-
-          // Finite-difference slope along screen X/Y (zero extra noise lookups!)
-          const dx = px > 0 ? hVal - prevH : 0;
-          const dy = py > rowStart ? slopeRow[px] - hVal : 0;
-          prevH = hVal;
-          slopeRow[px] = hVal;
-
-          // Sun-aligned relief shading on secondary & fine mountain chains + valleys
-          const slopeDot = clamp((-dx * sunPx - dy * sunPy) * 3.1 * mtnInt * contrast, -0.34, 0.34);
-          const ridgeCrest = ((ts.r1 - 0.46) * 0.62 * w1 + (ts.r2 - 0.45) * 0.52 * w2) * mtnMask;
-          const erodeVal = ((ts.e1 - 0.5) * 0.48 * w1 + (ts.e2 - 0.5) * 0.44 * w2) * (0.3 + 0.7 * rockMask);
-          const vegVal = ((ts.v1 - 0.5) * 0.42 * w1 + (ts.v2 - 0.5) * 0.32 * w2) * vegMask;
-
-          // Subtle natural color modulation (never digital noise!)
-          const shade = 1 + slopeDot + erodeVal * 0.16 * contrast + ridgeCrest * 0.14;
-          lR = lR * shade - vegVal * 18;
-          lG = lG * shade + vegVal * 12;
-          lB = lB * shade - vegVal * 10;
-
-          // Subtle cool-rock darkening in deep mountain erosion chutes
-          if (rockMask > 0.12 && ridgeCrest < -0.02) {
-            const dark = clamp(-ridgeCrest * rockMask * 0.55, 0, 0.22);
-            lR *= 1 - dark;
-            lG *= 1 - dark * 0.96;
-            lB *= 1 - dark * 0.88;
-          }
-
-          // Fine localized snow ledges strictly along high cool alpine ridges
-          const latNorm = Math.abs(Math.asin(absBy)) / HALF_PI;
-          const approxTemp = clamp(1 - Math.pow(latNorm, 1.35) * 1.15 - macroElev * 0.42 + macroTemp * 0.18, 0, 1);
-          const snowLine = snowThr - 0.08;
-          if (approxTemp < 0.52 && macroElev + macroRidge * 0.45 > snowLine) {
-            const crest = smoothstep(0.56, 0.86, (ts.r1 * 0.48 + ts.r2 * 0.52)) * w2 * mtnMask;
-            const sn = clamp(crest * smoothstep(0.52, 0.24, approxTemp) * 0.62, 0, 0.62);
-            lR = lerp(lR, snowRgb[0], sn);
-            lG = lerp(lG, snowRgb[1], sn);
-            lB = lerp(lB, snowRgb[2], sn);
-          }
-
-          lR = clamp(lR, 0, 255);
-          lG = clamp(lG, 0, 255);
-          lB = clamp(lB, 0, 255);
-        } else {
-          slopeRow[px] = 0;
-          prevH = 0;
+          eBytes[o4 + 3] = eBytes[o4] > 3 || eBytes[o4 + 1] > 2 ? 255 : 0;
         }
 
         oBytes[o4] = oR;
@@ -1312,13 +1258,13 @@ export class PlanetSurfaceRenderer {
         lBytes[o4 + 3] = 255;
 
         // Soft viewport-resolution cloud sampling (subtle silkiness variance, never over-sharpened!)
-        if (drawClouds) {
+        if (drawClouds && cBytes) {
           let cu = u - uShift;
           cu -= Math.floor(cu);
           const cfx = cu * ATLAS_W - 0.5;
           const cx0 = Math.floor(cfx);
           const ctx1 = cfx - cx0;
-          const cix0 = ((cx0 % ATLAS_W) + ATLAS_W) % ATLAS_W;
+          const cix0 = cx0 & (ATLAS_W - 1);
           const cix1 = cix0 === ATLAS_W - 1 ? 0 : cix0 + 1;
           const ca0 =
             cAlpha[row0 + cix0] * (1 - ctx1) * (1 - ty) +
@@ -1336,32 +1282,25 @@ export class PlanetSurfaceRenderer {
           }
         }
       }
+      if (!preview) {
+        this.fineProgress = Math.min(99, Math.floor(100 * (py + 1) / dh));
+        yield;
+      }
     }
 
-    // Flush updated strip rows to offscreen canvases
-    const hRows = rowEnd - rowStart;
-    if (hRows > 0) {
-      vp.oceanCtx.putImageData(vp.oceanImg, 0, 0, 0, rowStart, dw, hRows);
-      vp.landCtx.putImageData(vp.landImg, 0, 0, 0, rowStart, dw, hRows);
-      if (drawClouds) {
-        vp.cloudCtx.putImageData(vp.cloudImg, 0, 0, 0, rowStart, dw, hRows);
-      }
-      if (isVolcanic) {
-        vp.emissiveCtx.putImageData(vp.emissiveImg, 0, 0, 0, rowStart, dw, hRows);
-      }
-    }
   }
 
-  /** Ensures cached atlas exists and matches current visual & sun parameters. */
+  /** Returns the last complete atlas and requests the latest visible revision. */
   prepare(
     bodyId: string,
     world: PreparedWorld,
     style: PlanetOverviewStyle,
     sunDirBody: Vec3,
-  ): PlanetAtlas {
-    let atlas = this.atlases.get(bodyId);
-    if (!atlas) {
-      atlas = this.createAtlas(bodyId, world);
+    priority: number,
+  ): PlanetAtlas | null {
+    const atlas = this.atlases.get(bodyId);
+    if (atlas) {
+      this.atlases.delete(bodyId);
       this.atlases.set(bodyId, atlas);
     }
 
@@ -1486,25 +1425,62 @@ export class PlanetSurfaceRenderer {
           (style.terrainDetail ?? 1.0).toFixed(2),
         ].join('|');
 
-    if (atlas.biomeKey !== biomeKey) {
-      atlas.biomeKey = biomeKey;
-      atlas.shadeKey = ''; // force relief re-shade
-      this.bakeBiomes(atlas, style);
+    const shadeKey = `${Math.round(sunDirBody.x * 16)},${Math.round(sunDirBody.y * 16)},${Math.round(sunDirBody.z * 16)}|${(style.mountainIntensity ?? 0.92).toFixed(2)}|${(style.terrainContrast ?? 1.05).toFixed(2)}`;
+    const cloudKey = `${(style.cloudCoverage ?? 0.34).toFixed(2)}|${(style.cloudScale ?? 1.0).toFixed(2)}|${(style.cloudElongation ?? 1.0).toFixed(2)}|${(style.cloudStreakIntensity ?? 0).toFixed(2)}|${style.cloudColor ?? ''}`;
+    if (atlas?.biomeKey === biomeKey && atlas.shadeKey === shadeKey && atlas.cloudKey === cloudKey) return atlas;
+
+    if (!this.atlasRequest || priority > this.atlasRequest.priority) {
+      this.atlasRequest = {
+        id: bodyId, key: `${bodyId}|${biomeKey}|${shadeKey}|${cloudKey}`, priority,
+        work: this.generateAtlas.bind(this, bodyId, world, style, sunDirBody, biomeKey, shadeKey, cloudKey, atlas),
+      };
     }
 
-    const sKey = `${Math.round(sunDirBody.x * 16)},${Math.round(sunDirBody.y * 16)},${Math.round(sunDirBody.z * 16)}|${(style.mountainIntensity ?? 0.92).toFixed(2)}|${(style.terrainContrast ?? 1.05).toFixed(2)}`;
-    if (atlas.shadeKey !== sKey) {
-      atlas.shadeKey = sKey;
-      this.applyHillshade(atlas, sunDirBody, style);
+    return atlas ?? null;
+  }
+
+  private *generateAtlas(
+    bodyId: string, world: PreparedWorld, style: PlanetOverviewStyle, sunDirBody: Vec3,
+    biomeKey: string, shadeKey: string, cloudKey: string, atlas?: PlanetAtlas,
+  ): Generator<void, PlanetAtlas> {
+    let result: PlanetAtlas;
+    if (!atlas || atlas.biomeKey !== biomeKey) {
+      const working = yield* this.createAtlas(bodyId, world);
+      yield* this.bakeBiomes(working, style);
+      // These two intermediate fields are used only by the biome baker.
+      const { bathyNoise, shelfNoise, ...published } = working;
+      result = published;
+    } else {
+      result = { ...atlas };
+      if (atlas.shadeKey !== shadeKey) {
+        result.landShadedRgb = new Uint8Array(atlas.landShadedRgb.length);
+        if (atlas.oceanShadedRgb) result.oceanShadedRgb = new Uint8Array(atlas.oceanShadedRgb.length);
+      }
+      if (atlas.cloudKey !== cloudKey) result.cloudAlpha = new Uint8Array(atlas.cloudAlpha.length);
     }
 
-    const cKey = `${(style.cloudCoverage ?? 0.34).toFixed(2)}|${(style.cloudScale ?? 1.0).toFixed(2)}|${(style.cloudElongation ?? 1.0).toFixed(2)}|${(style.cloudStreakIntensity ?? 0).toFixed(2)}|${style.cloudColor ?? ''}`;
-    if (atlas.cloudKey !== cKey) {
-      atlas.cloudKey = cKey;
-      this.bakeClouds(atlas, style);
-    }
+    if (result.shadeKey !== shadeKey) yield* this.applyHillshade(result, sunDirBody, style);
+    if (result.cloudKey !== cloudKey) yield* this.bakeClouds(result, style);
+    result.biomeKey = biomeKey;
+    result.shadeKey = shadeKey;
+    result.cloudKey = cloudKey;
+    return result;
+  }
 
-    return atlas;
+  private storeAtlas(id: string, atlas: PlanetAtlas): void {
+    const size = (item: PlanetAtlas) => Object.values(item).reduce(
+      (bytes, value) => bytes + (ArrayBuffer.isView(value) ? value.byteLength : 0), 0,
+    );
+    const old = this.atlases.get(id);
+    if (old) this.atlasBytes -= size(old);
+    this.atlases.delete(id);
+    this.atlases.set(id, atlas);
+    this.atlasBytes += size(atlas);
+    for (const [key, entry] of this.atlases) {
+      if (this.atlasBytes <= ATLAS_BUDGET_BYTES || key === id) break;
+      this.atlasBytes -= size(entry);
+      this.atlases.delete(key);
+    }
   }
 
   /**
@@ -1518,8 +1494,14 @@ export class PlanetSurfaceRenderer {
     style: PlanetOverviewStyle,
     driftRad: number,
   ): void {
-    const targetSize = radius >= 66 ? BLIT_HIGH : BLIT_MID;
+    const high = radius >= 66;
+    const reduced = high && this.moving && this.quality.scale < 0.75;
+    if (reduced) this.needsSettledView = true;
+    const targetSize = high && !reduced ? BLIT_HIGH : BLIT_MID;
     if (!this.oceanBlit || this.oceanBlit.size !== targetSize) {
+      for (const old of [this.oceanBlit, this.landBlit, this.cloudBlit, this.emissiveBlit]) {
+        if (old) releaseCanvas(old.canvas);
+      }
       this.oceanBlit = makeBlit(targetSize);
       this.landBlit = makeBlit(targetSize);
       this.cloudBlit = makeBlit(targetSize);
@@ -1712,15 +1694,18 @@ export class PlanetSurfaceRenderer {
   }
 
   /** Generates the one-time spherical SDF & base multiscale noise fields for a planet. */
-  private createAtlas(bodyId: string, world: PreparedWorld): PlanetAtlas {
-    const coastSdf = buildSphericalCoastSdf(world.land, world.inlandWater);
+  private *createAtlas(bodyId: string, world: PreparedWorld): Generator<void, AtlasBuild> {
+    const coastSdf = yield* buildSphericalCoastSdf(world.land);
 
     const elevBase = new Float32Array(ATLAS_PIXELS);
     const ridgeBase = new Float32Array(ATLAS_PIXELS);
+    yield;
     const moistNoise = new Float32Array(ATLAS_PIXELS);
     const tempNoise = new Float32Array(ATLAS_PIXELS);
+    yield;
     const bathyNoise = new Float32Array(ATLAS_PIXELS);
     const shelfNoise = new Float32Array(ATLAS_PIXELS);
+    yield;
 
     for (let py = 0; py < ATLAS_H; py++) {
       const lat = HALF_PI - (py + 0.5) * (Math.PI / ATLAS_H);
@@ -1728,6 +1713,7 @@ export class PlanetSurfaceRenderer {
       const by = Math.sin(lat);
 
       for (let px = 0; px < ATLAS_W; px++) {
+        if (px !== 0 && (px & 127) === 0) yield;
         const lon = ((px + 0.5) * (TWO_PI / ATLAS_W)) - Math.PI;
         const bx = cosLat * Math.sin(lon);
         const bz = cosLat * Math.cos(lon);
@@ -1767,6 +1753,7 @@ export class PlanetSurfaceRenderer {
         bathyNoise[idx] = o1 * 0.55 + o2 * 0.31 + o3 * 0.14;
         shelfNoise[idx] = this.noise3(bx * 6.2 + 7.2, by * 6.2 - 1.6, bz * 6.2 + 4.9);
       }
+      yield;
     }
 
     return {
@@ -1794,10 +1781,10 @@ export class PlanetSurfaceRenderer {
   }
 
   /** Bakes geographically coherent ocean bathymetry, biomes, mountains, snow, polar ice & height gradients. */
-  private bakeBiomes(atlas: PlanetAtlas, style: PlanetOverviewStyle): void {
+  private *bakeBiomes(atlas: AtlasBuild, style: PlanetOverviewStyle): Generator<void, void> {
     if (style.surfaceProfile === 'alien') {
       if (!atlas.oceanShadedRgb) atlas.oceanShadedRgb = new Uint8Array(ATLAS_PIXELS * 3);
-      bakeAlienAtlas(
+      yield* bakeAlienAtlas(
         {
           atlasW: ATLAS_W,
           atlasH: ATLAS_H,
@@ -1822,7 +1809,7 @@ export class PlanetSurfaceRenderer {
 
     if (style.surfaceProfile === 'abyssal') {
       if (!atlas.oceanShadedRgb) atlas.oceanShadedRgb = new Uint8Array(ATLAS_PIXELS * 3);
-      bakeAbyssalAtlas(
+      yield* bakeAbyssalAtlas(
         {
           atlasW: ATLAS_W,
           atlasH: ATLAS_H,
@@ -1847,7 +1834,7 @@ export class PlanetSurfaceRenderer {
 
     if (style.surfaceProfile === 'glacial') {
       if (!atlas.oceanShadedRgb) atlas.oceanShadedRgb = new Uint8Array(ATLAS_PIXELS * 3);
-      bakeGlacialAtlas(
+      yield* bakeGlacialAtlas(
         {
           atlasW: ATLAS_W,
           atlasH: ATLAS_H,
@@ -1874,7 +1861,7 @@ export class PlanetSurfaceRenderer {
       if (!atlas.emissiveRgb) atlas.emissiveRgb = new Uint8Array(ATLAS_PIXELS * 3);
       if (!atlas.oceanShadedRgb) atlas.oceanShadedRgb = new Uint8Array(ATLAS_PIXELS * 3);
       if (!atlas.craters) atlas.craters = buildCraterCatalog(this.baseSeed ^ 0x3b8a1d);
-      bakeVolcanicAtlas(
+      yield* bakeVolcanicAtlas(
         {
           atlasW: ATLAS_W,
           atlasH: ATLAS_H,
@@ -2078,6 +2065,7 @@ export class PlanetSurfaceRenderer {
 
       // Compute compact tangent-space elevation slopes once per biome bake (used by sun hillshade).
       void cosLat;
+      yield;
     }
 
     const sxArr = atlas.slopeX;
@@ -2094,6 +2082,7 @@ export class PlanetSurfaceRenderer {
         sxArr[idx] = Math.round(clamp(dx, -1, 1) * 120);
         syArr[idx] = Math.round(clamp(dy, -1, 1) * 120);
       }
+      yield;
     }
   }
 
@@ -2101,7 +2090,7 @@ export class PlanetSurfaceRenderer {
    * Computes crisp directional relief hillshading across mountain ranges from `sunDirBody`.
    * Runs ONLY when the sun moves relative to the planet body — never during camera rotation!
    */
-  private applyHillshade(atlas: PlanetAtlas, sunDirBody: Vec3, style: PlanetOverviewStyle): void {
+  private *applyHillshade(atlas: PlanetAtlas, sunDirBody: Vec3, style: PlanetOverviewStyle): Generator<void, void> {
     const mtnInt = clamp(style.mountainIntensity ?? 0.92, 0, 1.5);
     const contrast = clamp(style.terrainContrast ?? 1.05, 0.4, 1.8);
     const strength = clamp(0.42 * mtnInt * contrast, 0, 0.85);
@@ -2159,6 +2148,7 @@ export class PlanetSurfaceRenderer {
           }
         }
       }
+      yield;
     }
   }
 
@@ -2166,7 +2156,7 @@ export class PlanetSurfaceRenderer {
    * Bakes crisp filamentary atmospheric cloud bands, Coriolis-stretched wisps, and
    * localized swirling weather systems into a reusable 512×256 alpha map.
    */
-  private bakeClouds(atlas: PlanetAtlas, style: PlanetOverviewStyle): void {
+  private *bakeClouds(atlas: PlanetAtlas, style: PlanetOverviewStyle): Generator<void, void> {
     const coverage = clamp(style.cloudCoverage ?? 0.34, 0, 1);
     const scale = clamp(style.cloudScale ?? 1.0, 0.5, 2.0);
     const streakInt = clamp(style.cloudStreakIntensity ?? 0, 0, 2.0);
@@ -2247,6 +2237,7 @@ export class PlanetSurfaceRenderer {
             out[idx] = 0;
           }
         }
+        yield;
       }
       return;
     }
@@ -2331,6 +2322,7 @@ export class PlanetSurfaceRenderer {
             out[idx] = 0;
           }
         }
+        yield;
       }
       return;
     }
@@ -2411,6 +2403,7 @@ export class PlanetSurfaceRenderer {
           out[idx] = 0;
         }
       }
+      yield;
     }
   }
 
@@ -2449,70 +2442,94 @@ export class PlanetSurfaceRenderer {
   }
 
   destroy(): void {
+    this.atlasJob?.work.return(undefined);
+    this.viewportJob?.work.return();
+    this.atlasJob = null;
+    this.atlasRequest = null;
+    this.viewportJob = null;
+    this.viewportRequest = null;
     this.atlases.clear();
-    for (const tc of this.tileCaches.values()) tc.clear();
-    this.tileCaches.clear();
+    this.atlasBytes = 0;
+    this.tiles.clear();
     this.lastLevelByBody.clear();
     this.lastVisibleTiles = [];
     for (const b of [this.oceanBlit, this.landBlit, this.cloudBlit, this.emissiveBlit]) {
-      if (b) {
-        b.canvas.width = 0;
-        b.canvas.height = 0;
-      }
+      if (b) releaseCanvas(b.canvas);
     }
-    for (const vp of [this.vpActive, this.vpWork]) {
-      if (vp) {
-        vp.oceanCanvas.width = 0; vp.oceanCanvas.height = 0;
-        vp.landCanvas.width = 0; vp.landCanvas.height = 0;
-        vp.cloudCanvas.width = 0; vp.cloudCanvas.height = 0;
-        vp.emissiveCanvas.width = 0; vp.emissiveCanvas.height = 0;
-      }
-    }
+    releaseViewport(this.vpFast);
+    releaseViewport(this.vpFine);
     this.oceanBlit = null;
     this.landBlit = null;
     this.cloudBlit = null;
     this.emissiveBlit = null;
     this.vpActive = null;
-    this.vpWork = null;
-    this.sharedBlitKey = '';
-    this.vpActiveKey = '';
-    this.vpWorkKey = '';
+    this.vpFast = null;
+    this.vpFine = null;
+    this.pendingWorkFlag = false;
   }
 }
 
-function fitAspect(vw: number, vh: number, maxW: number, maxH: number): { w: number; h: number } {
-  const scale = Math.min(1, maxW / Math.max(1, vw), maxH / Math.max(1, vh));
+function fitAspect(vw: number, vh: number, maxW: number, maxH: number, quantum = 1): { w: number; h: number } {
+  const scale = Math.min(1, maxW / vw, maxH / vh);
   return {
-    w: Math.max(32, Math.round(vw * scale)),
-    h: Math.max(32, Math.round(vh * scale)),
+    w: Math.max(32, Math.round(vw * scale / quantum) * quantum),
+    h: Math.max(32, Math.round(vh * scale / quantum) * quantum),
   };
 }
 
-function ensureVpBuffers(cur: ViewportBuffers | null, w: number, h: number, rect: ViewportRect): ViewportBuffers {
-  if (cur && cur.w === w && cur.h === h) {
+function releaseCanvas(canvas: HTMLCanvasElement | null): void {
+  if (!canvas) return;
+  canvas.width = 0;
+  canvas.height = 0;
+}
+
+function releaseViewport(vp: ViewportBuffers | null): void {
+  if (!vp) return;
+  for (const canvas of [vp.oceanCanvas, vp.landCanvas, vp.cloudCanvas, vp.emissiveCanvas]) releaseCanvas(canvas);
+}
+
+function ensureVpBuffers(
+  cur: ViewportBuffers | null, w: number, h: number, rect: ViewportRect, clouds: boolean, emission: boolean,
+  fast = false,
+): ViewportBuffers {
+  if (cur && (cur.cloudCanvas !== null) === clouds && (cur.emissiveCanvas !== null) === emission &&
+      (fast || (cur.w === w && cur.h === h))) {
     cur.rect = rect;
+    cur.w = w;
+    cur.h = h;
     return cur;
   }
-  const makeC = (): [HTMLCanvasElement, CanvasRenderingContext2D, ImageData] => {
+  releaseViewport(cur);
+  const width = fast ? VP_FAST_MAX_W + 8 : w;
+  const height = fast ? VP_FAST_MAX_H + 8 : h;
+  const make = (): [HTMLCanvasElement, CanvasRenderingContext2D, ImageData] => {
     const c = document.createElement('canvas');
-    c.width = w;
-    c.height = h;
+    c.width = width;
+    c.height = height;
     const ctx = c.getContext('2d');
     if (!ctx) throw new Error('Unable to create viewport surface buffer.');
-    return [c, ctx, ctx.createImageData(w, h)];
+    return [c, ctx, ctx.createImageData(width, height)];
   };
-  const [oc, octx, oimg] = makeC();
-  const [lc, lctx, limg] = makeC();
-  const [cc, cctx, cimg] = makeC();
-  const [ec, ectx, eimg] = makeC();
+  const [oc, octx, oimg] = make();
+  const [lc, lctx, limg] = make();
+  const [cc, cctx, cimg] = clouds ? make() : [null, null, null];
+  const [ec, ectx, eimg] = emission ? make() : [null, null, null];
   return {
     oceanCanvas: oc, oceanCtx: octx, oceanImg: oimg,
     landCanvas: lc, landCtx: lctx, landImg: limg,
     cloudCanvas: cc, cloudCtx: cctx, cloudImg: cimg,
     emissiveCanvas: ec, emissiveCtx: ectx, emissiveImg: eimg,
-    slopeRow: new Float32Array(w),
+    slopeRow: new Float32Array(width), columns: new Float64Array(width),
     w, h, rect,
   };
+}
+
+function uploadViewportRows(vp: ViewportBuffers, first: number, end: number): void {
+  const rows = end - first;
+  vp.oceanCtx.putImageData(vp.oceanImg, 0, 0, 0, first, vp.w, rows);
+  vp.landCtx.putImageData(vp.landImg, 0, 0, 0, first, vp.w, rows);
+  if (vp.cloudCtx && vp.cloudImg) vp.cloudCtx.putImageData(vp.cloudImg, 0, 0, 0, first, vp.w, rows);
+  if (vp.emissiveCtx && vp.emissiveImg) vp.emissiveCtx.putImageData(vp.emissiveImg, 0, 0, 0, first, vp.w, rows);
 }
 
 type RGB = readonly [number, number, number];
@@ -2547,36 +2564,40 @@ function rotKey(m: Mat3, size: number): string {
  * unmodified vector land & inlandWater polygons onto a 256×128 equirectangular grid
  * and running a wrap-around latitude-weighted two-pass Chamfer distance transform.
  */
-function buildSphericalCoastSdf(
+function* buildSphericalCoastSdf(
   land: readonly PreparedPolygon[],
-  inlandWater: readonly PreparedPolygon[],
-): Float32Array {
+): Generator<void, Float32Array> {
   const c = document.createElement('canvas');
   c.width = SDF_W;
   c.height = SDF_H;
-  const ctx = c.getContext('2d');
+  // The mask is read exactly once on the CPU. Keep it off the GPU so completing
+  // the path commands cannot block the rendering thread on a readback.
+  const ctx = c.getContext('2d', { willReadFrequently: true });
   const total = SDF_W * SDF_H;
   const mask = new Uint8Array(total);
 
-  if (ctx) {
-    ctx.fillStyle = '#000';
-    ctx.fillRect(0, 0, SDF_W, SDF_H);
+  try {
+    if (ctx) {
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, SDF_W, SDF_H);
 
-    // Fill primary land white, rasterizing each polygon cleanly with polar-wrap support!
-    ctx.fillStyle = '#fff';
-    drawUnwrappedPolys(ctx, land, SDF_W, SDF_H);
+      // Fill primary land white, rasterizing each polygon cleanly with polar-wrap support!
+      ctx.fillStyle = '#fff';
+      yield* drawUnwrappedPolys(ctx, land, SDF_W, SDF_H);
 
-    // Carve inland lakes black only for exact coastline awareness? Keep inland lakes
-    // treated as interior land for ocean shelf distance so turquoise coastal ocean shelves
-    // do not flood inside continents around lakes!
-    const px = ctx.getImageData(0, 0, SDF_W, SDF_H).data;
-    for (let i = 0; i < total; i++) {
-      mask[i] = px[i * 4] > 127 ? 1 : 0;
+      // Carve inland lakes black only for exact coastline awareness? Keep inland lakes
+      // treated as interior land for ocean shelf distance so turquoise coastal ocean shelves
+      // do not flood inside continents around lakes!
+      const px = ctx.getImageData(0, 0, SDF_W, SDF_H).data;
+      for (let i = 0; i < total; i++) {
+        mask[i] = px[i * 4] > 127 ? 1 : 0;
+      }
     }
-    void inlandWater;
+  } finally {
+    c.width = 0;
+    c.height = 0;
   }
-  c.width = 0;
-  c.height = 0;
+  yield;
 
   // Approximate distance in radians: dy = π / SDF_H, dx = (2π / SDF_W) * cos(lat).
   const dy = Math.PI / SDF_H;
@@ -2632,6 +2653,7 @@ function buildSphericalCoastSdf(
         distIn[i] = d1;
       }
     }
+    yield;
   }
 
   // Backward pass (with horizontal longitude wrap-around).
@@ -2676,6 +2698,7 @@ function buildSphericalCoastSdf(
         distIn[i] = d1;
       }
     }
+    yield;
   }
 
   // Second horizontal wrap relaxation pass fixes seam crossings cleanly in O(W*H).
@@ -2695,6 +2718,7 @@ function buildSphericalCoastSdf(
       if (distOut[row + xE] + dx < distOut[i]) distOut[i] = distOut[row + xE] + dx;
       if (distIn[row + xE] + dx < distIn[i]) distIn[i] = distIn[row + xE] + dx;
     }
+    yield;
   }
 
   const sdf = new Float32Array(total);
@@ -2705,12 +2729,12 @@ function buildSphericalCoastSdf(
 }
 
 /** Projects unit-sphere polygons into unwrapped equirectangular coords with ±W wrap copies. */
-function drawUnwrappedPolys(
+function* drawUnwrappedPolys(
   ctx: CanvasRenderingContext2D,
   polys: readonly PreparedPolygon[],
   width: number,
   height: number,
-): void {
+): Generator<void, void> {
   for (let p = 0; p < polys.length; p++) {
     const poly = polys[p];
     const count = poly.count;
@@ -2778,6 +2802,7 @@ function drawUnwrappedPolys(
       ctx.closePath();
     }
     ctx.fill();
+    yield;
   }
 }
 

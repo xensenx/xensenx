@@ -6,29 +6,40 @@ import { mkdtemp, mkdir, readFile, writeFile, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runSurfaceFixture } from './solar-performance-fixture.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const output = process.env.SOLAR_TEST_OUTPUT || path.join(root, '.freebuff', 'solar-phase1');
 await mkdir(output, { recursive: true });
 const baseline = process.argv.includes('--baseline');
 const phase2Benchmark = process.argv.includes('--phase2-benchmark');
+const phase4Benchmark = process.argv.includes('--phase4-benchmark');
 const preview = process.env.SOLAR_PREVIEW_URL?.replace(/\/$/, '');
+const dist = path.resolve(process.env.SOLAR_TEST_DIST || path.join(root, 'dist'));
+const fixture = process.env.SOLAR_TEST_FIXTURE_DIR && path.resolve(process.env.SOLAR_TEST_FIXTURE_DIR);
 const manifest = preview
   ? await fetch(preview+'/q-manifest.json').then(response => {
       assert.ok(response.ok, 'preview manifest is available');
       return response.json();
     })
-  : JSON.parse(await readFile(path.join(root, 'dist/q-manifest.json'), 'utf8'));
+  : JSON.parse(await readFile(path.join(dist, 'q-manifest.json'), 'utf8'));
 const solarChunks = new Set(Object.entries(manifest.bundles).filter(([, bundle]) =>
   bundle.origins?.some(origin => origin.replaceAll('\\', '/').startsWith('src/solar-explorer/'))
 ).map(([name]) => name));
-const dist = path.join(root, 'dist');
 const mime = { '.html':'text/html', '.js':'application/javascript', '.json':'application/json', '.css':'text/css', '.svg':'image/svg+xml', '.ttf':'font/ttf', '.otf':'font/otf', '.png':'image/png', '.jpg':'image/jpeg', '.jpeg':'image/jpeg', '.webp':'image/webp', '.ico':'image/x-icon', '.avif':'image/avif' };
 const server = createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://localhost');
-    let filename = path.resolve(dist, '.' + decodeURIComponent(url.pathname));
-    if (filename !== dist && !filename.startsWith(dist + path.sep)) throw new Error('Outside build');
+    if (fixture && url.pathname === '/__surface/') {
+      res.writeHead(200, { 'Content-Type': mime['.html'] });
+      res.end('<!doctype html><style>html,body{margin:0}canvas{display:block;width:100vw;height:100vh}</style><canvas id="solar-canvas"></canvas>');
+      return;
+    }
+    const engine = fixture && url.pathname.startsWith('/__surface/');
+    const directory = engine ? fixture : dist;
+    const requestPath = engine ? url.pathname.slice('/__surface'.length) : url.pathname;
+    let filename = path.resolve(directory, '.' + decodeURIComponent(requestPath));
+    if (filename !== directory && !filename.startsWith(directory + path.sep)) throw new Error('Outside build');
     if ((await stat(filename)).isDirectory()) filename = path.join(filename, 'index.html');
     const immutable = /^\/(build|route-data|assets\/dictionary|assets\/delivery)\//.test(url.pathname);
     res.writeHead(200, { 'Content-Type': mime[path.extname(filename)] || 'application/octet-stream', 'Cache-Control': immutable ? 'public, max-age=31536000, immutable' : 'no-cache' });
@@ -74,8 +85,22 @@ try {
   await Promise.all(['Page','Runtime','Network','Performance'].map(key=>cdp(key+'.enable')));
   await cdp('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false});
   await cdp('Page.addScriptToEvaluateOnNewDocument',{source:`(()=>{const audit=window.__solarTest={draws:0,frames:[],long:[],first:null};const fill=CanvasRenderingContext2D.prototype.fillRect;CanvasRenderingContext2D.prototype.fillRect=function(...a){if(this.canvas.id==='solar-canvas'){audit.draws++;audit.first??=performance.now()}return fill.apply(this,a)};const raf=requestAnimationFrame.bind(window);window.requestAnimationFrame=cb=>raf(t=>{const count=audit.draws,start=performance.now();try{cb(t)}finally{if(audit.draws>count)audit.frames.push({t,d:performance.now()-start})}});new PerformanceObserver(l=>audit.long.push(...l.getEntries().map(e=>({t:e.startTime,d:e.duration})))).observe({type:'longtask',buffered:true})})()`});
-  if (!phase2Benchmark) for(const route of preview ? ['/work/'] : ['/','/about-me/','/work/'])await page(route);
-  if(!baseline) {
+  if (phase4Benchmark) await cdp('Page.addScriptToEvaluateOnNewDocument',{source:`(()=>{
+    const a=__solarTest; a.inputs=[];a.latency=[];a.handlers=[];a.canvases=[];
+    const create=document.createElement.bind(document);
+    document.createElement=(tag,...args)=>{const el=create(tag,...args);if(tag==='canvas')a.canvases.push(new WeakRef(el));return el};
+    const seen=new WeakMap();
+    for(const type of ['wheel','pointermove']){
+      document.addEventListener(type,e=>{if(e.target.id==='solar-canvas'&&(type==='wheel'||e.buttons===1)){a.inputs.push({time:e.timeStamp,type});seen.set(e,performance.now())}},{capture:true,passive:true});
+      window.addEventListener(type,e=>{if(seen.has(e))a.handlers.push({type,ms:performance.now()-seen.get(e)})},{passive:true});
+    }
+    const raf=requestAnimationFrame.bind(window);
+    window.requestAnimationFrame=cb=>raf(t=>{const count=a.draws;cb(t);if(a.draws>count){const end=performance.now();for(const input of a.inputs.splice(0))a.latency.push({type:input.type,ms:end-input.time})}});
+  })()`});
+  if (!phase2Benchmark && !phase4Benchmark && !fixture) for(const route of preview ? ['/work/'] : ['/','/about-me/','/work/'])await page(route);
+  if (fixture) {
+    await runSurfaceFixture({ cdp, evaluate, site, output, report, save, metrics, waitFor });
+  } else if(!baseline) {
     // Solar interaction scenarios are below, exercised only on the integrated build.
     await runExplorer();
   }
@@ -143,11 +168,18 @@ async function runExplorer() {
   };
   async function sample(label,duration,action) {
     await evaluate('__solarTest.frames=[];__solarTest.long=[]');
+    if (phase4Benchmark) await evaluate('Object.assign(__solarTest,{inputs:[],latency:[],handlers:[]})');
     const before=await metrics(),start=performance.now();
     await action();await sleep(Math.max(0,duration-(performance.now()-start)));
     const after=await metrics(),data=await evaluate('({frames:__solarTest.frames,long:__solarTest.long})');
     const intervals=data.frames.slice(1).map((f,i)=>f.t-data.frames[i].t);
     const row={label,wallMs:performance.now()-start,frames:data.frames.length,interval:stat(intervals),callback:stat(data.frames.map(f=>f.d)),long:data.long,heapBefore:before.JSHeapUsedSize,heapAfter:after.JSHeapUsedSize,taskMs:(after.TaskDuration-before.TaskDuration)*1000,raw:data.frames};
+    if (phase4Benchmark) {
+      const timing=await evaluate('({latency:__solarTest.latency,handlers:__solarTest.handlers,pending:__solarTest.inputs.length})');
+      row.inputToDraw=stat(timing.latency.map(input=>input.ms));
+      row.inputDispatch=stat(timing.handlers.map(input=>input.ms));
+      row.unrenderedInputs=timing.pending;
+    }
     report.scenarios.push(row);console.log(label,row.frames,row.interval,row.callback,'long',row.long.length);await save();
   }
   async function drag(duration) {
@@ -158,6 +190,69 @@ async function runExplorer() {
   }
   async function wheel(count, delta, x=936, y=360) {
     for(let i=0;i<count;i++){await cdp('Input.dispatchMouseEvent',{type:'mouseWheel',x,y,deltaX:0,deltaY:delta});await sleep(45)}
+  }
+  if (phase4Benchmark) {
+    const profiles = [
+      {label:'desktop',width:1440,height:900,deviceScaleFactor:1,mobile:false,rate:1},
+      {label:'portrait 4x',width:800,height:1280,deviceScaleFactor:2,mobile:true,rate:4},
+    ];
+    report.profiles=profiles;
+    report.browser=await cdp('Browser.getVersion');
+    report.memory=[];
+    report.activation=[];
+    for (const {label,rate,...viewport} of profiles) {
+      for (let run=1;run<=Number(process.env.SOLAR_BENCH_RUNS ?? 2);run++) {
+        const tag=`${label} #${run}`;
+        await cdp('Emulation.setDeviceMetricsOverride',viewport);
+        await cdp('Emulation.setCPUThrottlingRate',{rate});
+        await navigate('/work/');
+        await evaluate('Date.now=()=>1798286400000;__solarTest.first=null');
+        const memory=async stage=>{
+          await cdp('HeapProfiler.collectGarbage');
+          const heap=await metrics();
+          const rgba=await evaluate(`__solarTest.canvases.reduce((n,ref)=>{const c=ref.deref();return n+(c?c.width*c.height*4:0)},0)`);
+          report.memory.push({tag,stage,heapBytes:heap.JSHeapUsedSize,canvasRgbaBytes:rgba,mainCanvas:await canvasInfo()});
+        };
+        await memory('before');
+        await sample(tag+' cold activation',700,async()=>{
+          report.activation.push({tag,kind:'cold',...await open(),requests:summary().solarRequests});
+        });
+        const x=viewport.width/2,y=viewport.height/2;
+        const orbit=async()=>{
+          await cdp('Input.dispatchMouseEvent',{type:'mousePressed',x,y,button:'left',buttons:1,clickCount:1});
+          for(let i=1;i<=48;i++){
+            await cdp('Input.dispatchMouseEvent',{type:'mouseMoved',x:x+Math.sin(i/6)*160,y:y+Math.sin(i/11)*65,button:'left',buttons:1});
+            await sleep(16);
+          }
+          await cdp('Input.dispatchMouseEvent',{type:'mouseReleased',x,y,button:'left',buttons:0,clickCount:1});
+        };
+        await sample(tag+' rapid overview',1650,orbit);
+        await sample(tag+' cold Goblect approach',4600,()=>select('goblect'));
+        await sample(tag+' continuous zoom in',2500,()=>wheel(28,-85,x,y));
+        await sample(tag+' close orbit',2600,orbit);
+        await sample(tag+' continuous zoom out',2500,()=>wheel(28,85,x,y));
+        const bodies=['secure-smart-sync','senkosh','vectorquo','webxreader','xensenx','goblect'];
+        await sample(tag+' first body circuit',0,async()=>{
+          for(const id of bodies){await select(id);await sleep(2200)}
+        });
+        await memory('first circuit');
+        await sample(tag+' warm body circuit',0,async()=>{
+          for(const id of bodies){await select(id);await sleep(1800)}
+        });
+        await memory('warm circuit');
+        await close();
+        await memory('closed');
+        requests.clear();
+        await evaluate('__solarTest.first=null');
+        await sample(tag+' cached-module activation',700,async()=>{
+          report.activation.push({tag,kind:'cached modules',...await open(),requests:summary().solarRequests});
+        });
+        await close();
+        await memory('closed after remount');
+        await save();
+      }
+    }
+    return;
   }
   if (phase2Benchmark) {
     const profiles = [

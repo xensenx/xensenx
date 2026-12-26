@@ -21,6 +21,10 @@ const { clearanceRadius, recoverClearance, sweepMovingBodies } = await load('sol
 const { createSolarSystem, DEFAULT_SOLAR_CONFIG } = await load('solar/index.js');
 const { quatFromSpherical } = await load('solar/orbit-math.js');
 const { WORLD_DATA } = await load('globe/candidates-v2/maris-fracture.js');
+const { prepareWorld } = await load('globe/geometry.js');
+const { PlanetSurfaceRenderer, DEFAULT_SURFACE_DETAIL } = await load('solar/planet-surface.js');
+const { SurfaceTileCache } = await load('solar/surface-tiles.js');
+const { MotionQuality, RenderBudget } = await load('solar/render-budget.js');
 
 const v = (x = 0, y = 0, z = 0) => ({ x, y, z });
 const len = (a, b = v()) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
@@ -243,6 +247,122 @@ const pointer = (canvas, type, id, x, y) => dispatch(canvas, type, {
   pointerType: 'touch', pointerId: id, clientX: x, clientY: y, button: 0,
 });
 const nextTurn = () => new Promise(resolve => setImmediate(resolve));
+
+test('surface work measures indivisible units and shares the remaining frame deadline', () => {
+  let time = 0;
+  const budget = new RenderBudget(() => time);
+  function* work(ms) {
+    for (let n = 0; n < 10; n++) { time += ms; yield; }
+  }
+  budget.begin(0, true);
+  const atlas = work(0.8);
+  while (budget.available) budget.step('atlas', atlas);
+  assert.ok(Math.abs(budget.measurements.atlas.totalMs - 2.4) < 1e-9);
+  assert.equal(budget.available, false);
+  assert.ok(Math.abs(budget.measurements.atlas.maxMs - 0.8) < 1e-9);
+  time = 25;
+  budget.begin(0, false);
+  assert.equal(budget.available, true, 'stationary work must make progress after an expensive draw');
+  budget.step('raster', work(1.2));
+  assert.equal(budget.available, false);
+});
+
+test('motion quality responds to sustained cost and recovers with hysteresis', () => {
+  const quality = new MotionQuality();
+  quality.observe(100);
+  assert.equal(quality.scale, .75);
+  for (let i = 0; i < 3; i++) quality.observe(20);
+  assert.equal(quality.scale, .56);
+  for (let i = 0; i < 23; i++) quality.observe(5);
+  assert.equal(quality.scale, .56);
+  quality.observe(5);
+  assert.equal(quality.scale, .75);
+  for (let i = 0; i < 24; i++) quality.observe(5);
+  assert.equal(quality.scale, 1);
+});
+
+test('global tiles publish atomically and retain the admitted set under pressure', () => {
+  const cache = new SurfaceTileCache(42);
+  cache.setBudgetMB(1);
+  const interrupted = cache.buildTile(2, 0, 0, 0);
+  assert.equal(interrupted.next().done, false);
+  assert.equal(cache.size, 0);
+  interrupted.return();
+  const finish = task => {
+    let step = task.next();
+    while (!step.done) step = task.next();
+    return step.value;
+  };
+  const first = finish(cache.buildTile(2, 0, 0, 0));
+  cache.protect(new Set([first.key]));
+  const capacity = cache.capacity;
+  for (let i = 1; i <= capacity + 2; i++) finish(cache.buildTile(2, (i / 16) | 0, i % 4, ((i / 4) | 0) % 4));
+  assert.equal(cache.size, capacity);
+  assert.ok(cache.bytes <= 1024 * 1024);
+  assert.equal(cache.getTile(first.key), first);
+  cache.clear();
+  assert.equal(cache.size, 0);
+});
+
+test('surface generation cancels stale atlas and viewport jobs and converges under a reduced budget', t => {
+  environment(t);
+  const renderer = new PlanetSurfaceRenderer(7);
+  t.after(() => renderer.destroy());
+  const world = prepareWorld(WORLD_DATA);
+  const style = DEFAULT_SOLAR_CONFIG.bodies.find(body => body.id === 'goblect').overviewStyle;
+  const sun = v(0.3, 0.5, 0.4);
+  renderer.beginFrame(false);
+  assert.equal(renderer.prepare('old', world, style, sun, 100), null);
+  renderer.finishFrame(performance.now() - 30);
+  assert.ok(renderer.resourceUsage.work.atlas.units > 0);
+  assert.equal(renderer.resourceUsage.atlasBytes, 0);
+
+  const current = () => renderer.prepare('new', world, style, sun, 100);
+  let atlas = null;
+  for (let i = 0; i < 200 && !atlas; i++) {
+    renderer.beginFrame(false);
+    atlas = current();
+    renderer.finishFrame(performance.now());
+  }
+  assert.ok(atlas);
+  assert.equal(atlas.bodyId, 'new');
+  assert.equal(renderer.resourceUsage.atlasBytes, Object.values(atlas)
+    .reduce((sum, value) => sum + (ArrayBuffer.isView(value) ? value.byteLength : 0), 0));
+  assert.equal(renderer.needsMoreWork, false);
+
+  const config = { ...DEFAULT_SURFACE_DETAIL, cacheBudgetMB: 1 };
+  const matrix = { m00: 1, m01: 0, m02: 0, m10: 0, m11: 1, m12: 0, m20: 0, m21: 0, m22: 1 };
+  const viewport = (x, moving, width = 192, height = 160) => {
+    renderer.beginFrame(moving);
+    assert.equal(renderer.prepareViewportSurface('new', atlas, style, config, x, height / 2, 512, width, height, matrix, sun, 0), true);
+    renderer.finishFrame(performance.now());
+  };
+  viewport(22, false);
+  viewport(96, true);
+  assert.equal(renderer.lastDiag.refineStage, 'regional');
+  for (let i = 0; i < 160 && renderer.lastDiag.refineStage !== 'fine'; i++) viewport(96, false);
+  assert.equal(renderer.lastDiag.refineStage, 'fine');
+  assert.equal(renderer.needsMoreWork, false);
+  assert.ok(renderer.resourceUsage.tileBytes <= 1024 * 1024);
+
+  const larger = () => viewport(400, false, 800, 800);
+  larger();
+  for (let i = 0; i < 220 && renderer.needsMoreWork; i++) larger();
+  assert.equal(renderer.lastDiag.refineStage, 'fine', 'an oversubscribed view must still reach a stable result');
+  assert.equal(renderer.needsMoreWork, false);
+  assert.ok(renderer.resourceUsage.tileBytes <= 1024 * 1024);
+  for (let i = 0; i < 4; i++) renderer.quality.observe(21);
+  const context = new TestCanvas().getContext();
+  renderer.beginFrame(true);
+  renderer.drawOceanDetail(context, 100, 100, 100, matrix, atlas, style, 0);
+  assert.equal(renderer.needsSettledView, true);
+  renderer.beginFrame(false);
+  renderer.drawOceanDetail(context, 100, 100, 100, matrix, atlas, style, 0);
+  assert.equal(renderer.needsSettledView, false);
+  renderer.destroy();
+  assert.equal(renderer.resourceUsage.atlasBytes, 0);
+  assert.equal(renderer.resourceUsage.tileBytes, 0);
+});
 
 test('D8 pinch release, reseeding, cancellation and lost capture cannot select or fling', async t => {
   const { callbacks, flush, media, mount } = environment(t);

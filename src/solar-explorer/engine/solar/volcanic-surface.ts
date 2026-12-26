@@ -161,13 +161,13 @@ export interface VolcanicBakeTarget {
  *                  deposits (#9C6244), sparse sulfur vents (#B39A58), & impact craters
  *   - emissiveRgb -> localized molten fissures, vents & rare caldera lakes (#E87328 -> #FFC85E)
  */
-export function bakeVolcanicAtlas(
+export function* bakeVolcanicAtlas(
   t: VolcanicBakeTarget,
   style: PlanetOverviewStyle,
   craters: readonly CraterDef[],
   noise3: Noise3Fn,
   sampleSdf: (u: number, v: number) => number,
-): void {
+): Generator<void, void> {
   const { atlasW: W, atlasH: H } = t;
   const total = W * H;
 
@@ -351,6 +351,7 @@ export function bakeVolcanicAtlas(
         t.emissiveRgb[o3 + 2] = 0;
       }
     }
+    yield;
   }
 
   // Compute crisp elevation slopes once per bake (feeds directional sun relief across ridges & craters!)
@@ -368,6 +369,7 @@ export function bakeVolcanicAtlas(
       sxArr[idx] = Math.round(clamp(dx, -1, 1) * 120);
       syArr[idx] = Math.round(clamp(dy, -1, 1) * 120);
     }
+    yield;
   }
 }
 

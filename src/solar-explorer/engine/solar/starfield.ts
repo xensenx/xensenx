@@ -1,3 +1,4 @@
+import type { RenderBudget } from './render-budget.js';
 import { createSeededRng } from './orbit-math.js';
 import type { CameraFrameBasis } from './camera.js';
 import type { StarfieldConfig } from './types.js';
@@ -267,12 +268,8 @@ export class SphericalStarfield {
     vis: number,
     galWidth: number,
   ): void {
-    const wKey = galWidth.toFixed(2);
-    if (!this.galAtlas || this.galAtlasWidthKey !== wKey) {
-      this.galAtlasWidthKey = wKey;
-      this.galAtlas = this.bakeGalacticAtlas(galWidth);
-      this.lastBlitKey = '';
-    }
+    this.atlasWidthRequest = galWidth;
+    if (!this.galAtlas) return;
 
     if (!this.blitCanvas) {
       this.blitCanvas = document.createElement('canvas');
@@ -291,7 +288,7 @@ export class SphericalStarfield {
     const aspect = width / Math.max(1, height);
     const fovScale = Math.max(0.1, basis.focalPx / Math.max(1, basis.halfH));
     const bKey =
-      `${wKey}|${Math.round(r.x * 200)},${Math.round(r.y * 200)},${Math.round(r.z * 200)}` +
+      `${this.galAtlasWidthKey}|${Math.round(r.x * 200)},${Math.round(r.y * 200)},${Math.round(r.z * 200)}` +
       `|${Math.round(f.x * 200)},${Math.round(f.y * 200)},${Math.round(f.z * 200)}` +
       `|${aspect.toFixed(2)}|${fovScale.toFixed(2)}`;
 
@@ -360,8 +357,34 @@ export class SphericalStarfield {
     ctx.restore();
   }
 
+  private atlasWidthRequest: number | null = null;
+  private atlasJob: { key: string; rows: Generator<void, Uint8Array> } | null = null;
+
+  refine(budget: RenderBudget): boolean {
+    const width = this.atlasWidthRequest;
+    this.atlasWidthRequest = null;
+    const key = width?.toFixed(2);
+    if (this.atlasJob && this.atlasJob.key !== key) {
+      this.atlasJob = null;
+    }
+    if (width === null || key === this.galAtlasWidthKey) return false;
+
+    this.atlasJob ??= { key: width.toFixed(2), rows: this.bakeGalacticAtlas(width) };
+    while (budget.available) {
+      const step = budget.step('sky', this.atlasJob.rows);
+      if (step.done) {
+        this.galAtlas = step.value;
+        this.galAtlasWidthKey = this.atlasJob.key;
+        this.lastBlitKey = '';
+        this.atlasJob = null;
+        break;
+      }
+    }
+    return true;
+  }
+
   /** Bakes the desaturated Milky Way band (cool gray-blue + warm-neutral core + dark dust lanes). */
-  private bakeGalacticAtlas(widthMult: number): Uint8Array {
+  private *bakeGalacticAtlas(widthMult: number): Generator<void, Uint8Array> {
     const out = new Uint8Array(GAL_ATLAS_W * GAL_ATLAS_H * 4);
     const bandSigma = 0.21 * clampNum(widthMult, 0.5, 1.8);
     const invTwoS2 = 1 / (2 * bandSigma * bandSigma);
@@ -420,6 +443,7 @@ export class SphericalStarfield {
         out[o4 + 2] = b;
         out[o4 + 3] = Math.round(alpha * 255);
       }
+      yield;
     }
     return out;
   }
@@ -643,6 +667,8 @@ export class SphericalStarfield {
   }
 
   destroy(): void {
+    this.atlasJob = null;
+    this.atlasWidthRequest = null;
     this.galAtlas = null;
     if (this.blitCanvas) {
       this.blitCanvas.width = 0;

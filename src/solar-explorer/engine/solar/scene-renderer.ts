@@ -65,6 +65,7 @@ export class SceneRenderer {
   };
   private lastProjected: ProjectedBody[] = [];
   private lastLabels: PlacedLabel[] = [];
+  private readonly orbits = new Map<string, { key: string; points: Vec3[]; screen: Float64Array }>();
 
   constructor(
     starRenderer: StarRenderer,
@@ -102,10 +103,11 @@ export class SceneRenderer {
       orbitFadeScale: number;
       bodyOverrides?: Record<string, BodyTuningOverride>;
       surfaceDetail?: SurfaceDetailConfig;
-      nowMs?: number;
+      moving?: boolean;
+      prepareBodyId?: string;
     },
   ): ProjectedBody[] {
-    this.surfaceRenderer.beginFrame();
+    this.surfaceRenderer.beginFrame(Boolean(options.moving));
     // 1. Project every celestial body through the active 3D camera.
     const bodies: ProjectedBody[] = new Array(config.bodies.length);
     let maxVertsNeeded = this.projectorCap;
@@ -179,11 +181,10 @@ export class SceneRenderer {
       : 0;
 
     if (effectiveOrbitAlpha > 0.004) {
+      this.projectOrbits(bodies, camera, basis);
       this.drawEllipticalOrbits(
         ctx,
         bodies,
-        camera,
-        basis,
         starDepth,
         emphasizedId,
         effectiveOrbitAlpha,
@@ -195,6 +196,19 @@ export class SceneRenderer {
     const sorted = bodies
       .filter((b) => b.inViewport)
       .sort((a, b) => b.cameraDist - a.cameraDist);
+    const viewportBody = sorted.reduce<ProjectedBody | undefined>((best, body) =>
+      body.config.kind === 'planet' && lodCache.has(body.config.id) && (!best || body.radiusPx > best.radiusPx) ? body : best,
+    undefined);
+
+    const approaching = bodies.find(body => body.config.id === options.prepareBodyId && body.config.kind === 'planet');
+    if (approaching) {
+      const lod = lodCache.get(approaching.config.id);
+      const visual = options.bodyOverrides?.[approaching.config.id]?.visual;
+      const style = visual ? { ...approaching.config.overviewStyle, ...visual } : approaching.config.overviewStyle;
+      if (lod && style.hasDetailedSurface) {
+        this.surfaceRenderer.prepare(approaching.config.id, lod.high, style, approaching.state.sunDirectionBody, Infinity);
+      }
+    }
 
     let frontOrbitsDrawn = false;
 
@@ -207,8 +221,6 @@ export class SceneRenderer {
           this.drawEllipticalOrbits(
             ctx,
             bodies,
-            camera,
-            basis,
             starDepth,
             emphasizedId,
             effectiveOrbitAlpha,
@@ -250,7 +262,8 @@ export class SceneRenderer {
           b.config.id === options.hoveredId && b.radiusPx < Math.min(width, height) * 0.22,
           options.showAxisIndicator && b.config.id === options.focusedId && b.radiusPx > 46,
           options.surfaceDetail ?? DEFAULT_SURFACE_DETAIL,
-          options.nowMs ?? performance.now(),
+          b === viewportBody,
+          b.config.id === options.focusedId,
         );
       }
     }
@@ -259,8 +272,6 @@ export class SceneRenderer {
       this.drawEllipticalOrbits(
         ctx,
         bodies,
-        camera,
-        basis,
         starDepth,
         emphasizedId,
         effectiveOrbitAlpha,
@@ -317,21 +328,19 @@ export class SceneRenderer {
   private drawEllipticalOrbits(
     ctx: CanvasRenderingContext2D,
     bodies: readonly ProjectedBody[],
-    camera: SpatialCamera,
-    basis: CameraFrameBasis,
     starDepth: number,
     emphasizedId: string | null,
     baseOpacity: number,
     pass: 'back' | 'front',
   ): void {
-    const pOut = this.projScratch;
     const isFront = pass === 'front';
 
     for (let i = 0; i < bodies.length; i++) {
       const b = bodies[i];
       if (b.config.kind === 'star' || b.state.semiMajorAxis <= 0) continue;
 
-      const s = b.state;
+      const screen = this.orbits.get(b.config.id)?.screen;
+      if (!screen) continue;
       const isEmphasized = b.config.id === emphasizedId;
       const alpha = isEmphasized
         ? Math.min(0.45, baseOpacity * (isFront ? 2.5 : 1.75))
@@ -341,28 +350,19 @@ export class SceneRenderer {
 
       ctx.beginPath();
       let drawing = false;
-      for (let k = 0; k <= ORBIT_SEGMENTS; k++) {
-        const nu = (k / ORBIT_SEGMENTS) * TWO_PI;
-        const wp = computeEllipticalPosition(
-          s.semiMajorAxis,
-          s.eccentricity,
-          nu,
-          s.orbitalInclinationRad,
-          s.ascendingNodeRad,
-          s.argumentOfPeriapsisRad,
-        );
-        const inFront = camera.project(basis, wp, pOut);
-        if (!inFront) {
+      for (let k = 0; k < screen.length; k += 3) {
+        const depth = screen[k + 2];
+        if (Number.isNaN(depth)) {
           drawing = false;
           continue;
         }
-        const matchesPass = isFront ? pOut.depth < starDepth : pOut.depth >= starDepth;
+        const matchesPass = isFront ? depth < starDepth : depth >= starDepth;
         if (matchesPass) {
           if (!drawing) {
-            ctx.moveTo(pOut.screenX, pOut.screenY);
+            ctx.moveTo(screen[k], screen[k + 1]);
             drawing = true;
           } else {
-            ctx.lineTo(pOut.screenX, pOut.screenY);
+            ctx.lineTo(screen[k], screen[k + 1]);
           }
         } else {
           drawing = false;
@@ -372,6 +372,29 @@ export class SceneRenderer {
       ctx.strokeStyle = `rgba(190, 206, 226, ${alpha.toFixed(3)})`;
       ctx.lineWidth = isEmphasized ? 1.05 : 0.72;
       ctx.stroke();
+    }
+  }
+
+  private projectOrbits(bodies: readonly ProjectedBody[], camera: SpatialCamera, basis: CameraFrameBasis): void {
+    for (const body of bodies) {
+      const s = body.state;
+      if (body.config.kind === 'star' || s.semiMajorAxis <= 0) continue;
+      const key = `${s.semiMajorAxis}|${s.eccentricity}|${s.orbitalInclinationRad}|${s.ascendingNodeRad}|${s.argumentOfPeriapsisRad}`;
+      let orbit = this.orbits.get(body.config.id);
+      if (orbit?.key !== key) {
+        const points = Array.from({ length: ORBIT_SEGMENTS + 1 }, (_, i) => computeEllipticalPosition(
+          s.semiMajorAxis, s.eccentricity, (i / ORBIT_SEGMENTS) * TWO_PI,
+          s.orbitalInclinationRad, s.ascendingNodeRad, s.argumentOfPeriapsisRad,
+        ));
+        orbit = { key, points, screen: new Float64Array(points.length * 3) };
+        this.orbits.set(body.config.id, orbit);
+      }
+      for (let i = 0; i < orbit.points.length; i++) {
+        const visible = camera.project(basis, orbit.points[i], this.projScratch);
+        orbit.screen[i * 3] = this.projScratch.screenX;
+        orbit.screen[i * 3 + 1] = this.projScratch.screenY;
+        orbit.screen[i * 3 + 2] = visible ? this.projScratch.depth : NaN;
+      }
     }
   }
 
@@ -387,7 +410,8 @@ export class SceneRenderer {
     hovered: boolean,
     showAxis: boolean,
     surfaceDetail: SurfaceDetailConfig,
-    nowMs: number,
+    viewportBody: boolean,
+    focused: boolean,
   ): void {
     const { screenX: cx, screenY: cy, radiusPx: r, state, sunDirCamera, lodTier } = body;
     const atmoHex = style.atmosphereColor ?? '#9BB4D8';
@@ -476,7 +500,7 @@ export class SceneRenderer {
     const bodyToCam = computeBodyToCameraMatrix(state.bodyToWorld, basis.worldToCam);
     const detailedClose = Boolean(style.hasDetailedSurface) && lodSet !== null && r >= 18 && lodTier >= 1;
     const atlas = detailedClose
-      ? this.surfaceRenderer.prepare(body.config.id, lodSet.high, style, state.sunDirectionBody)
+      ? this.surfaceRenderer.prepare(body.config.id, lodSet.high, style, state.sunDirectionBody, focused ? 10000 + r : r)
       : null;
 
     const driftDays = style.cloudDriftDays ?? 18;
@@ -484,7 +508,7 @@ export class SceneRenderer {
       driftDays > 0 ? ((state.timestampUtcMs / 86_400_000) / driftDays) * TWO_PI : 0;
 
     // Activate viewport-aligned multiscale tile cache for regional & close exploration.
-    const useViewportDetail = atlas
+    const useViewportDetail = atlas && viewportBody
       ? this.surfaceRenderer.prepareViewportSurface(
           body.config.id,
           atlas,
@@ -498,7 +522,6 @@ export class SceneRenderer {
           bodyToCam,
           sunDirCamera,
           driftRad,
-          nowMs,
         )
       : false;
 
