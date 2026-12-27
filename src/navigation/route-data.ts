@@ -13,7 +13,8 @@ let retainedBytes = 0;
 let checkAfter = Date.now() + VERSION_INTERVAL;
 let checking: Promise<void> | undefined;
 let deploymentChanged = false;
-let catalog: { complete: boolean; routes: Record<string, string> } | null | undefined;
+type RouteModules = { shared: string[]; routes: Record<string, string[]> };
+let catalog: { complete: boolean; routes: Record<string, string>; modules?: RouteModules } | null | undefined;
 
 export class DocumentNavigationRequired extends Error {}
 
@@ -65,7 +66,22 @@ function documentCatalog() {
   }
   if (typeof parsed.complete !== 'boolean' || !parsed.routes || Array.isArray(parsed.routes) ||
       typeof parsed.routes !== 'object' || Object.values(parsed.routes).some(value => typeof value !== 'string')) return catalog = null;
-  return catalog = { complete: parsed.complete, routes: parsed.routes };
+  return catalog = { complete: parsed.complete, routes: parsed.routes, modules: parsed.modules };
+}
+
+export function routeModuleFiles(path: string): string[] | undefined {
+  let modules;
+  try { modules = documentCatalog()?.modules; }
+  catch (error) {
+    // The router's data transport will handle a mismatched document release.
+    if (error instanceof DocumentNavigationRequired) return;
+    throw error;
+  }
+  if (!Array.isArray(modules?.shared) || !modules.routes || !Object.hasOwn(modules.routes, path)) return;
+  const files = modules.routes[path];
+  if (!Array.isArray(files)) return;
+  const plan = [...modules.shared, ...files];
+  if (plan.every(file => typeof file === 'string' && /^q-[\w-]+\.js$/.test(file))) return plan;
 }
 
 export async function readStaticRouteData(url: URL, speculative = false): Promise<string> {

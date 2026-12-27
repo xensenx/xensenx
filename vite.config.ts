@@ -40,7 +40,7 @@ export default defineConfig(({ command }) => {
     define: { __SITE_BUILD__: JSON.stringify(build) },
     plugins: [
       qwikCity({ trailingSlash: true }), stripDevRequestEvent,
-      qwikStaticNavigation(build), qwikVite(), siteRouteBundleGraph(),
+      qwikStaticNavigation(build), siteRouteBundleGraph(), qwikVite(),
     ],
     resolve: {
       extensions: ['.ts', '.tsx', '.js', '.jsx', '.json'],
