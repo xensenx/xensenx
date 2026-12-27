@@ -50,6 +50,7 @@ export const SiteFooter = component$(() => (
       <nav aria-label="Footer navigation">
         <a href="/about-site/">About</a>
         <a href="/privacy/">Privacy</a>
+        <a href="/licenses/">Licenses</a>
         <a href="/sitemap/">Sitemap</a>
         <a href="https://github.com/xensenx" target="_blank" rel="noopener noreferrer">GitHub</a>
         <a href="https://ko-fi.com/xensenx" target="_blank" rel="noopener noreferrer">Ko-fi</a>

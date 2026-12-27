@@ -4,9 +4,9 @@ import { sitePageHead } from '../../content/site-page-head';
 
 export default component$(() => (
   <PageView path="/sitemap/">
-    <main class="privacy-page">
-      <h1>Sitemap</h1>
-      <p class="privacy-updated">every page on xensenx.dev</p>
+    <main class="document-page">
+      <h1 class="document-title">Sitemap</h1>
+      <p class="document-meta">every page on xensenx.dev</p>
       <h2>Main</h2>
       <ul>
         <li><a href="/">mind</a> — the landing page. where things begin.</li>
@@ -26,6 +26,7 @@ export default component$(() => (
       <h2>Legal</h2>
       <ul>
         <li><a href="/privacy/">Privacy Policy</a> — site privacy policy and data practices.</li>
+        <li><a href="/licenses/">Licenses</a> — software, fonts, dictionary data, and third-party assets.</li>
         <li><a href="/sitemap/">Sitemap</a> — you are here.</li>
       </ul>
     </main>

@@ -11,22 +11,26 @@ from PIL import Image, ImageOps
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / 'public/assets'
+ARTWORK = ROOT / 'artwork/blog-banners'
 OUTPUT = ASSETS / 'delivery'
 CATALOG = ROOT / 'src/content/delivery-images.generated.ts'
+MASTER_WIDTH = 1280
 STANDARD_WIDTHS = (240, 360, 480, 640, 840)
 BANNERS = {
-    'everyday': ('Everyday_another_chance.jpeg', STANDARD_WIDTHS, 'lossy'),
-    'gob': ('gob-icon.jpeg', STANDARD_WIDTHS[:-1], 'lossless'),
-    'literature': ('Literature-is-not-data.jpg', STANDARD_WIDTHS[:-1], 'original'),
-    'poem': ('source_of_me.jpeg', STANDARD_WIDTHS, 'lossless'),
-    'license': ('VIL_V1.jpeg', STANDARD_WIDTHS, 'lossless'),
+    # Source, lossless master, lossless smaller variants.
+    'everyday': ('Everyday_another_chance.jpeg', False, False),
+    'gob': ('gob-icon.jpeg', True, False),
+    'literature': ('Literature-is-not-data.jpg', False, False),
+    'poem': ('source_of_me.jpeg', True, False),
+    'license': ('VIL_V1.jpeg', True, True),
 }
 
 
 def publish(name, extension, data):
     content_hash = sha256(data).hexdigest()[:16]
     output = OUTPUT / f'{name}.{content_hash}.{extension}'
-    output.write_bytes(data)
+    if not output.exists() or output.read_bytes() != data:
+        output.write_bytes(data)
     return f'/assets/delivery/{output.name}'
 
 
@@ -45,29 +49,37 @@ def webp(image, width, lossless):
     return encode(image, 'WEBP', lossless=lossless, method=6, quality=100 if lossless else 85)
 
 
-def responsive(name, source, widths, full_mode, lossless_variants=False):
-    with Image.open(ASSETS / source) as original:
+def responsive(name, source, widths, *, master_width=None, lossless_master=False, lossless_variants=False):
+    with Image.open(source) as original:
+        reuse_master = (
+            original.format == 'WEBP'
+            and original.size == (master_width, master_width)
+            and not original.is_animated
+            and original.getexif().get(274, 1) == 1  # EXIF orientation
+        )
         image = ImageOps.exif_transpose(original)
         if image.width != image.height:
             raise ValueError(f'{source} must be square for the banner containers')
         image = image.convert('RGBA' if 'A' in image.getbands() else 'RGB')
-    original_bytes = (ASSETS / source).stat().st_size
-    full = webp(image, image.width, full_mode == 'lossless') if full_mode != 'original' else None
-    full_url = f'/assets/{source}'
-    if full is not None and len(full) < original_bytes:
-        full_url = publish(f'{name}-{image.width}', 'webp', full)
-    ceiling = min(original_bytes, len(full)) if full else original_bytes
-    variants = [(image.width, full_url)]
+    full_width = master_width or image.width
+    if master_width is None:
+        full_url = f'/assets/{source.relative_to(ASSETS).as_posix()}'
+        ceiling = source.stat().st_size
+    else:
+        full = source.read_bytes() if reuse_master else webp(image, master_width, lossless_master)
+        full_url = publish(f'{name}-{master_width}', 'webp', full)
+        ceiling = len(full)
+    variants = [(full_width, full_url)]
     # Skip widths that give no transfer advantage over a better available image.
     for width in sorted(set(widths), reverse=True):
-        if width >= image.width:
+        if width >= full_width:
             continue
         data = webp(image, width, lossless_variants)
         if len(data) < ceiling:
             variants.append((width, publish(f'{name}-{width}', 'webp', data)))
             ceiling = len(data)
     return {
-        'src': full_url, 'width': image.width, 'height': image.height,
+        'src': full_url, 'width': full_width, 'height': full_width,
         'srcset': ', '.join(f'{url} {width}w' for width, url in reversed(variants)),
     }
 
@@ -95,10 +107,13 @@ def compact_favicon():
 def main():
     OUTPUT.mkdir(parents=True, exist_ok=True)
     banners = {
-        name: responsive(name, f'Blog_banners/{file}', widths, mode, name == 'license')
-        for name, (file, widths, mode) in BANNERS.items()
+        name: responsive(
+            name, ARTWORK / file, STANDARD_WIDTHS, master_width=MASTER_WIDTH,
+            lossless_master=lossless_master, lossless_variants=lossless_variants,
+        )
+        for name, (file, lossless_master, lossless_variants) in BANNERS.items()
     }
-    avatar = responsive('about', 'icons/aboutme-icon.png', (96, 144, 240, 480), 'original', True)
+    avatar = responsive('about', ASSETS / 'icons/aboutme-icon.png', (96, 144, 240, 480), lossless_variants=True)
     with Image.open(ASSETS / 'site_icons/Site_icon.png') as icon:
         touch = encode(icon.resize((180, 180), Image.Resampling.LANCZOS), 'PNG', optimize=True)
     icons = {'favicon': compact_favicon(), 'touch': publish('apple-touch-180', 'png', touch)}

@@ -1,7 +1,6 @@
 import { component$, noSerialize, useContext, useSignal, useVisibleTask$, type NoSerialize, type Signal } from '@builder.io/qwik';
 import { createDictionaryController, getSessionLocal, type DictionaryController, type PanelState } from '../dictionary/controller';
 import { watchSelection } from '../dictionary/selection';
-import { DICTIONARY_ASSETS } from '../dictionary/local';
 import { EXTERNAL_LICENSE } from '../dictionary/model';
 import { lexicalQuery } from '../dictionary/normalize';
 import { DictionaryOpenContext } from '../dictionary/open-request';
@@ -50,19 +49,47 @@ function entryView(match: Match) {
 export const DictionaryPanel = component$((props: { pageRoot: Signal<HTMLElement | undefined>; path: string }) => {
   const panel = useSignal<HTMLElement>();
   const { request: openRequest, handled: handledOpen } = useContext(DictionaryOpenContext);
-  const state = useSignal<PanelState>({ status: 'closed', query: '' });
+  const displayed = useSignal<PanelState>();
+  const isOpen = useSignal(false);
+  const selecting = useSignal(false);
   const controller = useSignal<NoSerialize<DictionaryController>>();
+  const searchHelp = useSignal<'hover' | 'focus' | 'pinned'>();
+  const helpButton = useSignal<HTMLButtonElement>();
+  const helpTooltip = useSignal<HTMLDivElement>();
 
   useVisibleTask$(({ track, cleanup }) => {
     const path = track(() => props.path);
     const root = track(() => props.pageRoot.value);
+    const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
     const instance = createDictionaryController(value => {
-      state.value = value;
+      isOpen.value = value.status !== 'closed';
+      if (value.status === 'closed') {
+        searchHelp.value = undefined;
+        if (!selecting.value && reducedMotion.matches) displayed.value = undefined;
+        return;
+      }
+      displayed.value = value;
       if (value.status === 'local-loading' && panel.value) panel.value.scrollTop = 0;
     });
     controller.value = noSerialize(instance);
-    state.value = { status: 'closed', query: '' };
-    cleanup(watchSelection(() => props.pageRoot.value?.closest<HTMLElement>('.site-shell') ?? undefined, () => panel.value, instance));
+    displayed.value = undefined;
+    isOpen.value = false;
+    selecting.value = false;
+    searchHelp.value = undefined;
+    cleanup(watchSelection(
+      () => props.pageRoot.value?.closest<HTMLElement>('.site-shell') ?? undefined,
+      () => panel.value,
+      instance,
+      active => {
+        // Keep the last definition visible while an outside press becomes a selection.
+        if (active) {
+          if (isOpen.value) selecting.value = true;
+        } else {
+          selecting.value = false;
+          if (!isOpen.value && reducedMotion.matches) displayed.value = undefined;
+        }
+      },
+    ));
     if (!root) return;
     let cancelled = false;
     let stop: (() => void) | undefined;
@@ -100,16 +127,75 @@ export const DictionaryPanel = component$((props: { pageRoot: Signal<HTMLElement
     };
     if (focus()) return;
     const observer = new MutationObserver(() => { if (focus()) observer.disconnect(); });
-    observer.observe(element, { childList: true, attributes: true, attributeFilter: ['class'] });
+    observer.observe(element, { childList: true, attributes: true, attributeFilter: ['class', 'inert'] });
     cleanup(() => observer.disconnect());
   }, { strategy: 'document-ready' });
 
-  const result = state.value;
-  const open = result.status !== 'closed';
-  const retry = result.status === 'local-error' || result.status === 'external-error' || result.status === 'rate-limit' || result.incomplete;
-  return (
-    <aside id="dictionary-panel" ref={panel} class={open ? 'dict-panel is-open' : 'dict-panel'} role="dialog" aria-hidden={!open} aria-label={result.query ? `Definition of ${result.query}` : 'Dictionary'}>
-      {open && <>
+  useVisibleTask$(({ track, cleanup }) => {
+    const active = track(() => searchHelp.value);
+    const trigger = track(() => helpButton.value);
+    const tooltip = track(() => helpTooltip.value);
+    if (!active || !trigger || !tooltip) return;
+
+    const viewport = window.visualViewport;
+    const position = () => {
+      const gutter = 8;
+      const gap = 6;
+      const leftEdge = (viewport?.offsetLeft ?? 0) + gutter;
+      const topEdge = (viewport?.offsetTop ?? 0) + gutter;
+      const rightEdge = leftEdge + (viewport?.width ?? document.documentElement.clientWidth) - 2 * gutter;
+      const bottomEdge = topEdge + (viewport?.height ?? window.innerHeight) - 2 * gutter;
+      const anchor = trigger.getBoundingClientRect();
+      const panelBounds = panel.value?.getBoundingClientRect();
+      if (anchor.bottom <= Math.max(topEdge, panelBounds?.top ?? topEdge) ||
+          anchor.top >= Math.min(bottomEdge, panelBounds?.bottom ?? bottomEdge)) {
+        tooltip.style.visibility = 'hidden';
+        return;
+      }
+
+      tooltip.style.maxWidth = `${Math.max(0, rightEdge - leftEdge)}px`;
+      tooltip.style.maxHeight = `${Math.max(0, bottomEdge - topEdge)}px`;
+      const { width, height } = tooltip.getBoundingClientRect();
+      const above = anchor.top - height - gap;
+      const below = above < topEdge;
+      const top = Math.max(topEdge, Math.min(below ? anchor.bottom + gap : above, bottomEdge - height));
+      const left = Math.max(leftEdge, Math.min(anchor.left + (anchor.width - width) / 2, rightEdge - width));
+      tooltip.style.top = `${top}px`;
+      tooltip.style.left = `${left}px`;
+      tooltip.toggleAttribute('data-below', below);
+      tooltip.style.visibility = 'visible';
+    };
+
+    position();
+    const listeners = new AbortController();
+    const options = { signal: listeners.signal };
+    panel.value?.addEventListener('transitionend', position, options);
+    window.addEventListener('resize', position, options);
+    window.addEventListener('scroll', position, { ...options, capture: true });
+    viewport?.addEventListener('resize', position, options);
+    viewport?.addEventListener('scroll', position, options);
+    const layout = new ResizeObserver(position);
+    if (panel.value) layout.observe(panel.value);
+    layout.observe(tooltip);
+    cleanup(() => {
+      listeners.abort();
+      layout.disconnect();
+      tooltip.style.visibility = 'hidden';
+    });
+  }, { strategy: 'document-ready' });
+
+  const result = displayed.value;
+  const open = isOpen.value;
+  const visible = open || (selecting.value && Boolean(result));
+  const retry = result && (result.status === 'local-error' || result.status === 'external-error' || result.status === 'rate-limit' || result.incomplete);
+  return (<>
+    <aside id="dictionary-panel" ref={panel} class={visible ? 'dict-panel is-open' : 'dict-panel'} role="dialog" aria-hidden={!open} inert={!open}
+      aria-label={result?.query ? `Definition of ${result.query}` : 'Dictionary'}
+      onTransitionEnd$={(event, element) => {
+        if (event.target === element && event.propertyName === 'opacity' && !isOpen.value && !selecting.value &&
+            Number(getComputedStyle(element).opacity) === 0) displayed.value = undefined;
+      }}>
+      {result && <>
         <div class="dict-heading">
           <span class="dict-word">{result.query || 'Dictionary'}</span>
           <button id="dict-close" class="icon-button" type="button" aria-label="Close dictionary" onClick$={() => controller.value?.close()}>×</button>
@@ -124,13 +210,34 @@ export const DictionaryPanel = component$((props: { pageRoot: Signal<HTMLElement
           }
           return controller.value?.submit(field.value);
         }}>
-          <label class="dict-label" for="dict-query">Word or phrase</label>
-          <div class="dict-search-controls">
+          <div class="dict-search-label">
+            <label class="dict-label" for="dict-query">Word or phrase</label>
+            <button ref={helpButton} class="dict-help-button" type="button" aria-label="Dictionary search information"
+              aria-controls="dict-search-privacy" aria-describedby="dict-search-privacy" aria-expanded={Boolean(searchHelp.value)}
+              onPointerEnter$={(event) => {
+                if (event.pointerType === 'mouse' && !searchHelp.value) searchHelp.value = 'hover';
+              }}
+              onPointerLeave$={(event) => {
+                if (searchHelp.value === 'hover' && !helpTooltip.value?.contains(event.relatedTarget as Node | null)) {
+                  searchHelp.value = undefined;
+                }
+              }}
+              onFocus$={(_, button) => {
+                if (button.matches(':focus-visible')) searchHelp.value = 'focus';
+              }}
+              onBlur$={() => { searchHelp.value = undefined; }}
+              onClick$={(_, button) => {
+                button.focus({ preventScroll: true });
+                searchHelp.value = searchHelp.value === 'pinned' ? undefined : 'pinned';
+              }}>
+              <span aria-hidden="true">i</span>
+            </button>
+          </div>
+          <div class="dict-search-controls" onFocusin$={() => { searchHelp.value = undefined; }}>
             <input id="dict-query" type="search" value={result.query} maxLength={200} required
               autoComplete="off" spellcheck={false} aria-describedby="dict-search-privacy" onInput$={(_, field) => field.setCustomValidity('')} />
             <button class="button" type="submit">Look up</button>
           </div>
-          <p id="dict-search-privacy">If no local definition is available, manual searches may send the query to FreeDictionaryAPI.com.</p>
         </form>
         {result.status === 'local-loading' && <p class="dict-loading" role="status">Looking up…</p>}
         {result.status === 'consent' && <div class="dict-section" role="status">
@@ -147,13 +254,18 @@ export const DictionaryPanel = component$((props: { pageRoot: Signal<HTMLElement
         {result.pendingBases && <p class="dict-loading" role="status">Checking other possible base words…</p>}
         {result.incomplete && <p class="dict-empty" role="status">Some local dictionary data could not be loaded.</p>}
         {retry && <button type="button" class="button dict-action" onClick$={() => controller.value?.retry()}>Try again</button>}
-        {result.matches?.some(match => match.entry.origin === 'wordnet') && <p class="dict-attribution">
-          Open English WordNet 2026+ · Princeton WordNet · <a href={`${DICTIONARY_ASSETS}/ATTRIBUTION.md`} target="_blank" rel="noopener noreferrer">Attribution and licenses</a> · <a href={`${DICTIONARY_ASSETS}/WNDB_License.txt`} target="_blank" rel="noopener noreferrer">WordNet license</a> · <a href={`${DICTIONARY_ASSETS}/CC-BY-4.0.txt`} target="_blank" rel="noopener noreferrer">CC BY 4.0</a>
-        </p>}
         {result.status === 'external' && result.sourceUrl && <p class="dict-attribution">
-          <a href={result.sourceUrl} target="_blank" rel="noopener noreferrer">Wiktionary</a> via <a href="https://freedictionaryapi.com/" target="_blank" rel="noopener noreferrer">FreeDictionaryAPI.com</a> · <a href={EXTERNAL_LICENSE} target="_blank" rel="noopener noreferrer">CC BY-SA 4.0</a> · Adapted for display.
+          <a href={result.sourceUrl} target="_blank" rel="noopener noreferrer">Wiktionary</a> via <a href="https://freedictionaryapi.com/" target="_blank" rel="noopener noreferrer">Free Dictionary API</a> · <a href={EXTERNAL_LICENSE} target="_blank" rel="noopener noreferrer">CC BY-SA 4.0</a> · Adapted for display.
         </p>}
       </>}
     </aside>
-  );
+    {open && <div id="dict-search-privacy" ref={helpTooltip} class="dict-search-help" role="tooltip" hidden={!searchHelp.value}
+      onPointerLeave$={(event) => {
+        if (searchHelp.value === 'hover' && !helpButton.value?.contains(event.relatedTarget as Node | null)) {
+          searchHelp.value = undefined;
+        }
+      }}>
+      <span>If no local definition is available, manual searches may send the query to FreeDictionaryAPI.com.</span>
+    </div>}
+  </>);
 });

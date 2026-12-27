@@ -1,10 +1,24 @@
-import { component$ } from '@builder.io/qwik';
+import { component$, useVisibleTask$ } from '@builder.io/qwik';
+import { useLocation } from '@builder.io/qwik-city';
 import { AboutImage } from '../../components/site-image';
+import { prepareModules } from '../../components/site-navigation';
 import { PageView } from '../../components/site-shell';
 import { sitePageHead } from '../../content/site-page-head';
 
-export default component$(() => (
-  <PageView path="/about-me/">
+export default component$(() => {
+  const route = useLocation();
+
+  useVisibleTask$(() => {
+    if (!import.meta.env.PROD || document.hidden || !navigator.onLine) return;
+    const connection = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
+    if (connection?.saveData) return;
+    const previous = route.prevUrl;
+    const destination = previous?.origin === location.origin ? previous : new URL('/', location.origin);
+    // Warm the return route while the page is open so Back can keep using browser history.
+    prepareModules(destination, 0.8);
+  }, { strategy: 'document-ready' });
+
+  return <PageView path="/about-me/">
     <main class="article-page about-page">
       <article class="article-content about-content">
         <div class="article-title-row">
@@ -40,8 +54,8 @@ export default component$(() => (
         </div>
       </article>
     </main>
-  </PageView>
-));
+  </PageView>;
+});
 
 export const head = sitePageHead(
   '/about-me/',

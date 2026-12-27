@@ -1,7 +1,7 @@
 import { component$, useVisibleTask$ } from '@builder.io/qwik';
 import { useNavigate } from '@builder.io/qwik-city';
 import { p as preload } from '@builder.io/qwik/preloader';
-import { readStaticRouteData, routeModuleFiles, routePath } from '../navigation/route-data';
+import { readStaticRouteData, refreshDeployment, routeModuleFiles, routePath } from '../navigation/route-data';
 
 type Connection = { saveData?: boolean; effectiveType?: string };
 type FailedNavigation = CustomEvent<{ url: string; native: boolean; type: string }>;
@@ -19,7 +19,7 @@ function pageLink(target: EventTarget | null) {
 
 const samePage = (url: URL) => url.pathname === location.pathname && url.search === location.search;
 
-function prepareModules(url: URL, probability: number) {
+export function prepareModules(url: URL, probability: number) {
   const path = routePath(url.pathname);
   // Direct file names let Qwik prepare the selected render closure even when
   // its asynchronously fetched bundle graph has not expanded the route alias.
@@ -194,6 +194,12 @@ export const SiteNavigation = component$(() => {
     document.addEventListener('visibilitychange', cancelPreparation, options);
     document.addEventListener('xsn-navigation-failed', onFailure, options);
     window.addEventListener('popstate', onPop, options);
+    if (import.meta.env.PROD) {
+      const refresh = () => { void refreshDeployment(); };
+      document.addEventListener('visibilitychange', refresh, options);
+      window.addEventListener('focus', refresh, options);
+      window.addEventListener('online', refresh, options);
+    }
     mobileViewport.addEventListener('change', dismissMenus, options);
     cleanup(() => {
       listeners.abort();
