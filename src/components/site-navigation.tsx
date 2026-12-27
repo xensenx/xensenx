@@ -1,7 +1,7 @@
 import { component$, useVisibleTask$ } from '@builder.io/qwik';
 import { useNavigate } from '@builder.io/qwik-city';
 import { p as preload } from '@builder.io/qwik/preloader';
-import { readStaticRouteData, routePath } from '../navigation/route-data';
+import { readStaticRouteData, routeModuleFiles, routePath } from '../navigation/route-data';
 
 type Connection = { saveData?: boolean; effectiveType?: string };
 type FailedNavigation = CustomEvent<{ url: string; native: boolean; type: string }>;
@@ -21,7 +21,9 @@ const samePage = (url: URL) => url.pathname === location.pathname && url.search 
 
 function prepareModules(url: URL, probability: number) {
   const path = routePath(url.pathname);
-  preload(`site-route:${path === '/' ? path : path.slice(1)}`, probability);
+  // Direct file names let Qwik prepare the selected render closure even when
+  // its asynchronously fetched bundle graph has not expanded the route alias.
+  preload(routeModuleFiles(path) ?? `site-route:${path === '/' ? path : path.slice(1)}`, probability);
 }
 
 function canGoBack() {

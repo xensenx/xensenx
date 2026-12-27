@@ -3,6 +3,7 @@ declare const __SITE_BUILD__: string;
 const MAX_ENTRIES = 32;
 const MAX_PENDING = 4;
 const MAX_BYTES = 64 * 1024;
+const MAX_INLINE_BYTES = 16 * 1024;
 const VERSION_INTERVAL = 5 * 60_000;
 const RETRY_INTERVAL = 30_000;
 
@@ -12,6 +13,8 @@ let retainedBytes = 0;
 let checkAfter = Date.now() + VERSION_INTERVAL;
 let checking: Promise<void> | undefined;
 let deploymentChanged = false;
+type RouteModules = { shared: string[]; routes: Record<string, string[]> };
+let catalog: { complete: boolean; routes: Record<string, string>; modules?: RouteModules } | null | undefined;
 
 export class DocumentNavigationRequired extends Error {}
 
@@ -49,10 +52,45 @@ async function checkDeployment() {
 
 export const routePath = (pathname: string) => pathname.endsWith('/') ? pathname : `${pathname}/`;
 
+function documentCatalog() {
+  if (catalog !== undefined) return catalog;
+  const script = document.getElementById('xsn-static-route-data');
+  const text = script?.textContent;
+  if (!text || text.length > MAX_INLINE_BYTES) return catalog = null;
+  let parsed;
+  try { parsed = JSON.parse(text); } catch { return catalog = null; }
+  if (typeof parsed?.build !== 'string') return catalog = null;
+  if (parsed.build !== __SITE_BUILD__) {
+    deploymentChanged = true;
+    throw new DocumentNavigationRequired();
+  }
+  if (typeof parsed.complete !== 'boolean' || !parsed.routes || Array.isArray(parsed.routes) ||
+      typeof parsed.routes !== 'object' || Object.values(parsed.routes).some(value => typeof value !== 'string')) return catalog = null;
+  return catalog = { complete: parsed.complete, routes: parsed.routes, modules: parsed.modules };
+}
+
+export function routeModuleFiles(path: string): string[] | undefined {
+  let modules;
+  try { modules = documentCatalog()?.modules; }
+  catch (error) {
+    // The router's data transport will handle a mismatched document release.
+    if (error instanceof DocumentNavigationRequired) return;
+    throw error;
+  }
+  if (!Array.isArray(modules?.shared) || !modules.routes || !Object.hasOwn(modules.routes, path)) return;
+  const files = modules.routes[path];
+  if (!Array.isArray(files)) return;
+  const plan = [...modules.shared, ...files];
+  if (plan.every(file => typeof file === 'string' && /^q-[\w-]+\.js$/.test(file))) return plan;
+}
+
 export async function readStaticRouteData(url: URL, speculative = false): Promise<string> {
   if (url.origin !== location.origin || deploymentChanged) throw new DocumentNavigationRequired();
   if (!speculative) await checkDeployment();
   const path = routePath(url.pathname);
+  const embedded = documentCatalog();
+  if (embedded && Object.hasOwn(embedded.routes, path)) return embedded.routes[path];
+  if (embedded?.complete) throw new DocumentNavigationRequired();
   const cached = ready.get(path);
   if (cached !== undefined) {
     ready.delete(path);

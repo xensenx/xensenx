@@ -15,6 +15,8 @@ export const SiteHeader = component$(() => {
   const navigation = useSignal<HTMLElement>();
   const section = location.url.pathname.split('/')[1];
   const active = section ? `/${section}/` : '/';
+  // Resumed DOM already contains the SSR attributes. Use an explicit inactive
+  // value so the first client diff also updates the previously current anchor.
 
   useVisibleTask$(({ cleanup }) => {
     const nav = navigation.value;
@@ -32,13 +34,13 @@ export const SiteHeader = component$(() => {
       }
       const offset = box.left - nav.getBoundingClientRect().left;
       const left = `${offset}px`;
-      const scale = String(box.width);
-      if (nav.style.getPropertyValue('--indicator-offset') !== left || nav.style.getPropertyValue('--indicator-scale') !== scale) {
+      const width = `${box.width}px`;
+      if (nav.style.getPropertyValue('--indicator-offset') !== left || nav.style.getPropertyValue('--indicator-width') !== width) {
         const visible = nav.hasAttribute('data-indicator-active') ||
           (nav.hasAttribute('data-indicator-ready') && Number(getComputedStyle(indicator).opacity) > 0);
         nav.toggleAttribute('data-indicator-slide', animate && visible);
         nav.style.setProperty('--indicator-offset', left);
-        nav.style.setProperty('--indicator-scale', scale);
+        nav.style.setProperty('--indicator-width', width);
       }
       nav.setAttribute('data-indicator-ready', '');
       nav.setAttribute('data-indicator-active', '');
@@ -80,7 +82,7 @@ export const SiteHeader = component$(() => {
             </nav>
           </details>
           <nav class="site-nav" aria-label="Main navigation" ref={navigation}>
-            {links.map(({ label, href }) => <a key={href} href={href} aria-current={active === href ? 'page' : undefined}>{label}</a>)}
+            {links.map(({ label, href }) => <a key={href} href={href} aria-current={active === href ? 'page' : 'false'}>{label}</a>)}
             <span class="site-nav-indicator" aria-hidden="true" />
           </nav>
         </div>
@@ -92,7 +94,7 @@ export const SiteHeader = component$(() => {
         <button class="mobile-nav-scrim" type="button" aria-label="Close navigation" tabIndex={-1} />
         <nav id="mobile-page-nav" class="mobile-nav-panel" aria-label="Mobile navigation">
           <div class="mobile-nav-heading"><span class="eyebrow">navigate</span></div>
-          {links.map(({ label, href }) => <a key={href} class="mobile-nav-link" href={href} aria-current={active === href ? 'page' : undefined}>{label}</a>)}
+          {links.map(({ label, href }) => <a key={href} class="mobile-nav-link" href={href} aria-current={active === href ? 'page' : 'false'}>{label}</a>)}
         </nav>
       </details>
     </>
