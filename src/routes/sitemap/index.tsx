@@ -26,7 +26,8 @@ export default component$(() => (
       <h2>Legal</h2>
       <ul>
         <li><a href="/privacy/">Privacy Policy</a> — site privacy policy and data practices.</li>
-        <li><a href="/licenses/">Licenses</a> — software, fonts, dictionary data, and third-party assets.</li>
+        <li><a href="/terms/">Terms of Use</a> — website use and intellectual property terms.</li>
+        <li><a href="/licenses/">Licenses</a> — software, original content, fonts, dictionary data, and third-party assets.</li>
         <li><a href="/sitemap/">Sitemap</a> — you are here.</li>
       </ul>
     </main>

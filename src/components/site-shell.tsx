@@ -1,7 +1,7 @@
 import { component$, $, Slot, useSignal, useVisibleTask$, type Signal } from '@builder.io/qwik';
 import { DictionaryPanel } from './dictionary-panel';
 
-type DialogKind = 'about' | 'email' | undefined;
+type DialogKind = 'email' | undefined;
 
 const EMAIL = 'hello@xensenx.dev';
 const WORK_TAB_KEY = 'xsn_work_tab';
@@ -50,6 +50,7 @@ export const SiteFooter = component$(() => (
       <nav aria-label="Footer navigation">
         <a href="/about-site/">About</a>
         <a href="/privacy/">Privacy</a>
+        <a href="/terms/">Terms</a>
         <a href="/licenses/">Licenses</a>
         <a href="/sitemap/">Sitemap</a>
         <a href="https://github.com/xensenx" target="_blank" rel="noopener noreferrer">GitHub</a>
@@ -74,15 +75,14 @@ const ContactDialog = component$((props: { kind: Signal<DialogKind>; copied: Sig
   });
 
   if (!props.kind.value) return null;
-  const about = props.kind.value === 'about';
   return (
     <div class="dialog-backdrop is-open" role="presentation" onClick$={(event) => { if ((event.target as HTMLElement).classList.contains('dialog-backdrop')) close(); }}>
-      <section class="contact-dialog-panel contact-dialog" role="dialog" aria-modal="true" aria-labelledby="contact-dialog-title">
+      <section id="direct-mail-modal" class="contact-dialog-panel contact-dialog" role="dialog" aria-modal="true" aria-labelledby="contact-dialog-title">
         <div class="dialog-heading">
-          <div><p class="eyebrow">{about ? 'Say hello' : 'Direct contact'}</p><h2 id="contact-dialog-title">{about ? 'Let’s talk.' : 'Mail directly.'}</h2></div>
+          <div><p class="eyebrow">Direct contact</p><h2 id="contact-dialog-title">Mail directly.</h2></div>
           <button class="icon-button" type="button" aria-label="Close" onClick$={close}>×</button>
         </div>
-        <p>{about ? 'Have an idea, a question, or just want to connect? I’m happy to hear from you.' : EMAIL}</p>
+        <p>{EMAIL}</p>
         <div class="dialog-actions">
           <a class="button button-primary" href={`mailto:${EMAIL}`}>Open mail app <span aria-hidden="true">↗</span></a>
           <button class="button" type="button" onClick$={copyEmail}>{props.copied.value ? 'Copied' : 'Copy email'}</button>
@@ -160,7 +160,6 @@ export const PageView = component$((props: { path: string; missing?: boolean }) 
           const status = root.querySelector<HTMLElement>('#mc-status');
           if (status?.classList.contains('mc-status-error')) { status.classList.remove('mc-status-error'); status.textContent = ''; }
         }}
-        onMouseDown$={(event) => { if ((event.target as HTMLElement).closest('.mc-tool')) event.preventDefault(); }}
         onClick$={async (event) => {
           const root = pageRoot.value;
           const target = event.target as HTMLElement;
@@ -177,24 +176,12 @@ export const PageView = component$((props: { path: string; missing?: boolean }) 
           const workTab = target.closest<HTMLButtonElement>('.work-tab');
           if (workTab?.dataset.tab) activateWorkTab(root, workTab.dataset.tab);
 
-          const editorTool = target.closest<HTMLButtonElement>('.mc-tool');
-          if (editorTool) {
-            const editor = root.querySelector<HTMLElement>('#mc-body');
-            const command = editorTool.dataset.cmd || '';
-            if (editor && ['bold', 'italic', 'underline', 'insertUnorderedList', 'insertOrderedList', 'removeFormat'].includes(command)) {
-              editor.focus();
-              document.execCommand(command, false);
-              editor.classList.toggle('empty', editor.innerText.trim() === '');
-            }
-          }
-
-          if (target.closest('#talk-btn')) dialogKind.value = 'about';
           if (target.closest('#direct-mail-btn')) dialogKind.value = 'email';
           if (target.closest('#direct-mail-copy')) {
             try { await navigator.clipboard.writeText(EMAIL); emailCopied.value = true; }
             catch { emailCopied.value = false; }
           }
-          if (target.closest('#about-modal-close') || target.closest('#direct-mail-close')) dialogKind.value = undefined;
+          if (target.closest('#direct-mail-close')) dialogKind.value = undefined;
 
           if (target.closest('#vil-copy-btn')) {
             const license = root.querySelector('#vil-license-text')?.textContent || '';

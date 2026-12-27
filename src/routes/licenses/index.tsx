@@ -11,11 +11,20 @@ export default component$(() => (
   <PageView path="/licenses/">
     <main class="document-page">
       <h1 class="document-title">Licenses</h1>
-      <p>License terms and credits for xensenx.dev, its fonts, dictionary data, software, and third-party assets.</p>
+      <p>License terms and credits for xensenx.dev, its source code, original content, fonts, dictionary data, software, and third-party assets.</p>
 
       <section aria-labelledby="site-source">
         <h2 id="site-source">Website source code</h2>
-        <p>Copyright © 2026 Sen. The website source is available under the <a href={`${notice}/xensenx.txt`}>PolyForm Internal Use License 1.0.0</a>. Third-party components and data retain their respective licenses.</p>
+        <p>Copyright © 2026 Sen. The original website source code is source-available under the <a href={`${notice}/xensenx.txt`}>PolyForm Internal Use License 1.0.0</a> (<a href="https://polyformproject.org/licenses/internal-use/1.0.0">official source</a>). The license grant applies only to the original website source code covered by that license. Third-party components and data retain their respective licenses.</p>
+      </section>
+
+      <section aria-labelledby="original-content">
+        <h2 id="original-content">Original content and creative works</h2>
+        <p>Unless explicitly stated otherwise, original writings, essays, poems, literary works, research publications, artwork, illustrations, and visual identity assets are protected by copyright. All rights are reserved.</p>
+        <p>The PolyForm Internal Use License applicable to the website's original source code does not extend to these materials merely because they are published alongside, stored within, or embedded in the source code.</p>
+        <p>Visual identity assets expressly distributed under the <a href="/posts/visual-identity-license-v1/">Visual Identity License</a> or another applicable license are governed by those terms.</p>
+        <p>Separately licensed works and third-party materials retain their respective licenses. Uses permitted under applicable copyright law remain unaffected.</p>
+        <p><a href="/terms/">Refer to the Terms of Use for further information.</a></p>
       </section>
 
       <section aria-labelledby="fonts">
@@ -50,7 +59,7 @@ export default component$(() => (
         <h2 id="software">Third-party software</h2>
         <ul>
           <li><strong>Qwik and Qwik City</strong> © 2024 QwikDev and © 2021 BuilderIO. <a href={`${notice}/qwik.txt`}>MIT license and copyright notices</a>.</li>
-          <li><strong>Vite</strong>, a build tool, © 2019–present VoidZero Inc. and Vite contributors. <a href="https://github.com/vitejs/vite/blob/v6.4.6/LICENSE.md">MIT license and bundled dependency notices</a>.</li>
+          <li><strong>Vite</strong>, a build tool, © 2019–present VoidZero Inc. and Vite contributors. <a href="https://github.com/vitejs/vite/blob/v6.4.6/packages/vite/LICENSE.md">MIT license and bundled dependency notices</a>.</li>
           <li><strong>TypeScript</strong>, a development tool by Microsoft. <a href="https://github.com/microsoft/TypeScript/blob/v5.9.3/LICENSE.txt">Apache License 2.0</a> and <a href="https://github.com/microsoft/TypeScript/blob/v5.9.3/ThirdPartyNoticeText.txt">third-party notices</a>.</li>
         </ul>
       </section>
@@ -69,5 +78,5 @@ export default component$(() => (
 export const head = sitePageHead(
   '/licenses/',
   'Licenses — xensenx',
-  'Website source license and third-party notices for fonts, dictionary data, software, and assets.',
+  'Website source code license, original content rights, and third-party notices for fonts, dictionary data, software, and assets.',
 );

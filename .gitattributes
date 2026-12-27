@@ -5,3 +5,7 @@
 /src/dictionary/generated.ts -text
 /scripts/preprocess-wordnet.py text eol=lf
 /scripts/build-dictionary-runtime.py text eol=lf
+
+# Keep the official license and its published copy byte-identical on checkout.
+/LICENSE text eol=lf
+/public/assets/licenses/xensenx.txt text eol=lf
