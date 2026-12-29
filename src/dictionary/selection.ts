@@ -39,7 +39,12 @@ export function readSelection(root: HTMLElement, panel: HTMLElement | undefined)
   return { text, editable, externalAllowed: !editable || Boolean(start && start === end) };
 }
 
-export function watchSelection(root: () => HTMLElement | undefined, panel: () => HTMLElement | undefined, controller: DictionaryController) {
+export function watchSelection(
+  root: () => HTMLElement | undefined,
+  panel: () => HTMLElement | undefined,
+  controller: DictionaryController,
+  onSelectionGesture: (active: boolean) => void,
+) {
   let pointerDown = false;
   let panelPointer = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -62,11 +67,18 @@ export function watchSelection(root: () => HTMLElement | undefined, panel: () =>
     if (selection) void controller.select(selection);
     else controller.close();
   };
+  const settleSelection = () => {
+    commit();
+    onSelectionGesture(false);
+  };
   const schedule = () => {
     clearTimeout(timer);
-    if (panelPointer || panelFocused() || panelSelected() || pointerDown) return;
+    if (panelPointer || panelFocused() || panelSelected() || pointerDown) {
+      if (!pointerDown) onSelectionGesture(false);
+      return;
+    }
     // Selection handles and keyboard shortcuts can emit several events for one change.
-    timer = setTimeout(commit, 12);
+    timer = setTimeout(settleSelection, 12);
   };
   const selectionChanged = () => {
     if (controller.isClosed && !panelPointer && !panelFocused() && !panelSelected()) last = '';
@@ -76,6 +88,7 @@ export function watchSelection(root: () => HTMLElement | undefined, panel: () =>
     clearTimeout(timer);
     panelPointer = inPanel(event.target) || inMenu(event.target);
     pointerDown = !panelPointer;
+    onSelectionGesture(pointerDown);
     if (!panelPointer) controller.close();
   };
   const up = () => {
@@ -84,11 +97,15 @@ export function watchSelection(root: () => HTMLElement | undefined, panel: () =>
     panelPointer = false;
     if (!wasPanel) {
       clearTimeout(timer);
-      timer = setTimeout(commit, 0);
+      timer = setTimeout(settleSelection, 0);
     }
   };
   const escape = (event: KeyboardEvent) => {
-    if (event.key === 'Escape') { clearTimeout(timer); controller.close(); }
+    if (event.key === 'Escape') {
+      clearTimeout(timer);
+      onSelectionGesture(false);
+      controller.close();
+    }
   };
   document.addEventListener('selectionchange', selectionChanged);
   document.addEventListener('select', selectionChanged, true);
@@ -107,6 +124,7 @@ export function watchSelection(root: () => HTMLElement | undefined, panel: () =>
     document.removeEventListener('pointercancel', up, true);
     document.removeEventListener('keyup', schedule, true);
     document.removeEventListener('keydown', escape, true);
+    onSelectionGesture(false);
     controller.close();
   };
 }

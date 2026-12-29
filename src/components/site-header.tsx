@@ -26,8 +26,9 @@ export const SiteHeader = component$(() => {
     if (!indicator) return;
 
     const align = (animate: boolean) => {
-      const current = nav.querySelector<HTMLAnchorElement>('a[aria-current="page"]');
-      const box = current?.getBoundingClientRect();
+      const label = nav.querySelector('a[data-navigation-pending] .site-nav-label') ??
+        nav.querySelector('a[aria-current="page"] .site-nav-label');
+      const box = label?.getBoundingClientRect();
       if (!box?.width) {
         nav.removeAttribute('data-indicator-active');
         return;
@@ -46,18 +47,17 @@ export const SiteHeader = component$(() => {
       nav.setAttribute('data-indicator-active', '');
     };
 
-    // ARIA tracks the committed page. Observe that update independently of link
-    // sizes, which can change when fonts load or the viewport changes.
-    const currentPage = new MutationObserver(() => align(true));
+    // Follow the existing pending link until navigation commits or clears it.
+    const target = new MutationObserver(() => align(true));
     const layout = new ResizeObserver(() => align(false));
     for (const anchor of anchors) {
-      currentPage.observe(anchor, { attributes: true, attributeFilter: ['aria-current'] });
+      target.observe(anchor, { attributes: true, attributeFilter: ['aria-current', 'data-navigation-pending'] });
       layout.observe(anchor);
     }
     layout.observe(nav);
     align(false);
     cleanup(() => {
-      currentPage.disconnect();
+      target.disconnect();
       layout.disconnect();
     });
   }, { strategy: 'document-ready' });
@@ -82,7 +82,7 @@ export const SiteHeader = component$(() => {
             </nav>
           </details>
           <nav class="site-nav" aria-label="Main navigation" ref={navigation}>
-            {links.map(({ label, href }) => <a key={href} href={href} aria-current={active === href ? 'page' : 'false'}>{label}</a>)}
+            {links.map(({ label, href }) => <a key={href} href={href} aria-current={active === href ? 'page' : 'false'}><span class="site-nav-label">{label}</span></a>)}
             <span class="site-nav-indicator" aria-hidden="true" />
           </nav>
         </div>

@@ -4,9 +4,9 @@ import { sitePageHead } from '../../content/site-page-head';
 
 export default component$(() => (
   <PageView path="/privacy/">
-    <main class="privacy-page">
-      <h1>Privacy Policy</h1>
-      <p class="privacy-updated">Last updated: December 25, 2026</p>
+    <main class="document-page">
+      <h1 class="document-title">Privacy Policy</h1>
+      <p class="document-meta">Last updated: December 25, 2026</p>
       <p>Your privacy matters. xensenx.dev is designed to be a personal space for writing, projects, and ideas without unnecessary tracking or data collection.</p>
       <h2>1. Website Visits</h2>
       <p>This website uses Cloudflare Web Analytics to measure visits and page performance. Cloudflare may receive information such as the pages visited, the referring site, browser and device details, and page-load timing. I do not use advertising trackers or behavioral profiling tools.</p>

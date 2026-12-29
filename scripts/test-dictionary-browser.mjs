@@ -234,6 +234,10 @@ try {
   await click('[data-dictionary-open]');
   await waitFor(() => evaluate('document.activeElement?.id === "dict-query"'), 'manual dictionary focus');
   assert.match(await evaluate('document.querySelector("#dict-search-privacy").textContent'), /FreeDictionaryAPI\.com/);
+  await click('.dict-help-button');
+  await waitFor(() => evaluate('document.querySelector(".dict-help-button").getAttribute("aria-expanded") === "true" && getComputedStyle(document.querySelector("#dict-search-privacy")).visibility === "visible"'), 'dictionary privacy information visible');
+  await click('#dict-query');
+  await waitFor(() => evaluate('document.querySelector(".dict-help-button").getAttribute("aria-expanded") === "false"'), 'dictionary help dismissed on search focus');
   for (const [word, definition] of [['vectorization', 'pixel-based imagery'], ['and', 'phrases or clauses']]) {
     await submitDictionaryWord(word);
     await waitPanel(definition);
@@ -267,7 +271,7 @@ try {
   }
   await navigate('/privacy/');
   const policy = await evaluate(`(() => {
-    const page = document.querySelector('.privacy-page');
+    const page = document.querySelector('main.document-page');
     return { sections: [...page.querySelectorAll('h2,h3')].map(node => node.textContent),
       email: [...page.querySelectorAll('a[href^="mailto:"]')].map(link => link.href), text: page.innerText };
   })()`);

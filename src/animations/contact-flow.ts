@@ -11,13 +11,12 @@ export function initContactFlow(host: HTMLElement, canvas: HTMLCanvasElement): (
   if (!ctx) return () => undefined;
 
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const nodeA: Node = { x: 0, y: 0, radius: 30, phase: Math.random() * Math.PI * 2 };
-  const nodeB: Node = { x: 0, y: 0, radius: 22, phase: Math.random() * Math.PI * 2 };
+  const nodeA: Node = { x: 0, y: 0, radius: 20, phase: Math.random() * Math.PI * 2 };
+  const nodeB: Node = { x: 0, y: 0, radius: 15, phase: Math.random() * Math.PI * 2 };
   const drops: Drop[] = [];
   const ripples: Ripple[] = [];
   let width = 0;
   let height = 0;
-  let dpr = 1;
   let frame = 0;
   let running = false;
   let intersecting = true;
@@ -26,19 +25,21 @@ export function initContactFlow(host: HTMLElement, canvas: HTMLCanvasElement): (
   let nextDropFromA = true;
 
   const positionNodes = () => {
-    nodeA.x = width * 0.72; nodeA.y = height * 0.4;
-    nodeB.x = width * 0.92; nodeB.y = height * 0.62;
+    nodeA.x = width * 0.20; nodeA.y = height * 0.33;
+    nodeB.x = width * 0.80; nodeB.y = height * 0.72;
   };
   const resize = () => {
     const rect = host.getBoundingClientRect();
-    width = rect.width;
-    height = rect.height;
-    dpr = Math.min(window.devicePixelRatio || 1, 2);
-    canvas.width = Math.max(1, Math.round(width * dpr));
-    canvas.height = Math.max(1, Math.round(height * dpr));
-    canvas.style.width = `${width}px`;
-    canvas.style.height = `${height}px`;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const scale = Math.max(1, Math.min(1.65, rect.width / 440, rect.height / 396));
+    // Scale the artwork uniformly, with a bounded backing surface on high-DPI displays.
+    const dpr = Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(2_500_000 / Math.max(1, rect.width * rect.height)));
+    width = rect.width / scale;
+    height = rect.height / scale;
+    canvas.width = Math.max(1, Math.round(rect.width * dpr));
+    canvas.height = Math.max(1, Math.round(rect.height * dpr));
+    canvas.style.width = `${rect.width}px`;
+    canvas.style.height = `${rect.height}px`;
+    ctx.setTransform(dpr * scale, 0, 0, dpr * scale, 0, 0);
     positionNodes();
   };
   const nodePosition = (node: Node, time: number): Point => ({

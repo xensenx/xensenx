@@ -18,32 +18,40 @@ let catalog: { complete: boolean; routes: Record<string, string>; modules?: Rout
 
 export class DocumentNavigationRequired extends Error {}
 
-async function checkDeployment() {
+export function assertCurrentDeployment() {
   if (deploymentChanged) throw new DocumentNavigationRequired();
+}
+
+function invalidateDeployment() {
+  deploymentChanged = true;
+  catalog = null;
+  ready.clear();
+  retainedBytes = 0;
+  for (const { controller } of pending.values()) controller.abort();
+  pending.clear();
+}
+
+export function refreshDeployment() {
+  if (deploymentChanged || document.hidden || !navigator.onLine) return;
   if (checking) return checking;
-  if (Date.now() < checkAfter || !navigator.onLine) return;
+  if (Date.now() < checkAfter) return;
   checking = (async () => {
     try {
       const response = await fetch('/site-version.json', {
-        cache: 'no-cache', redirect: 'error', signal: AbortSignal.timeout(3500),
+        cache: 'no-cache', redirect: 'error', signal: AbortSignal.timeout(3500), priority: 'low',
       });
       if (response.ok && response.headers.get('content-type')?.includes('application/json')) {
         const { build } = await response.json();
         if (typeof build === 'string' && build !== __SITE_BUILD__) {
-          deploymentChanged = true;
-          ready.clear();
-          retainedBytes = 0;
-          for (const { controller } of pending.values()) controller.abort();
-          throw new DocumentNavigationRequired();
+          invalidateDeployment();
+          return;
         }
         if (build === __SITE_BUILD__) {
           checkAfter = Date.now() + VERSION_INTERVAL;
           return;
         }
       }
-    } catch (error) {
-      if (error instanceof DocumentNavigationRequired) throw error;
-    }
+    } catch { /* The next eligible event can retry an unavailable marker. */ }
     // An unavailable marker cannot make matching, build-scoped data incompatible.
     checkAfter = Date.now() + RETRY_INTERVAL;
   })().finally(() => { checking = undefined; });
@@ -61,7 +69,7 @@ function documentCatalog() {
   try { parsed = JSON.parse(text); } catch { return catalog = null; }
   if (typeof parsed?.build !== 'string') return catalog = null;
   if (parsed.build !== __SITE_BUILD__) {
-    deploymentChanged = true;
+    invalidateDeployment();
     throw new DocumentNavigationRequired();
   }
   if (typeof parsed.complete !== 'boolean' || !parsed.routes || Array.isArray(parsed.routes) ||
@@ -85,13 +93,22 @@ export function routeModuleFiles(path: string): string[] | undefined {
 }
 
 export async function readStaticRouteData(url: URL, speculative = false): Promise<string> {
-  if (url.origin !== location.origin || deploymentChanged) throw new DocumentNavigationRequired();
-  if (!speculative) await checkDeployment();
+  assertCurrentDeployment();
+  if (url.origin !== location.origin) throw new DocumentNavigationRequired();
   const path = routePath(url.pathname);
   const embedded = documentCatalog();
-  if (embedded && Object.hasOwn(embedded.routes, path)) return embedded.routes[path];
-  if (embedded?.complete) throw new DocumentNavigationRequired();
-  const cached = ready.get(path);
+  const embeddedData = embedded && Object.hasOwn(embedded.routes, path) ? embedded.routes[path] : undefined;
+  if (embedded?.complete && embeddedData === undefined) throw new DocumentNavigationRequired();
+  // Already-available data belongs to this document's build and can be used while checking.
+  const refresh = speculative ? undefined : refreshDeployment();
+  if (embeddedData !== undefined) return embeddedData;
+
+  let cached = ready.get(path);
+  if (cached === undefined && refresh) {
+    await refresh;
+    assertCurrentDeployment();
+    cached = ready.get(path);
+  }
   if (cached !== undefined) {
     ready.delete(path);
     ready.set(path, cached);
@@ -117,9 +134,10 @@ export async function readStaticRouteData(url: URL, speculative = false): Promis
     if (!response.ok) throw new Error(`Route request failed (${response.status})`);
     if (!response.headers.get('content-type')?.includes('application/json')) throw new DocumentNavigationRequired();
     const data = await response.text();
+    assertCurrentDeployment();
     // UTF-16 storage is bounded even if a future static route includes non-ASCII text.
     const bytes = data.length * 2;
-    if (bytes <= MAX_BYTES && !deploymentChanged) {
+    if (bytes <= MAX_BYTES) {
       while (ready.size >= MAX_ENTRIES || retainedBytes + bytes > MAX_BYTES) {
         const oldest = ready.keys().next().value!;
         retainedBytes -= ready.get(oldest)!.length * 2;
@@ -129,7 +147,10 @@ export async function readStaticRouteData(url: URL, speculative = false): Promis
       retainedBytes += bytes;
     }
     return data;
-  })().finally(() => {
+  })().catch(error => {
+    assertCurrentDeployment();
+    throw error;
+  }).finally(() => {
     clearTimeout(timeout);
     if (pending.get(path)?.controller === controller) pending.delete(path);
   });

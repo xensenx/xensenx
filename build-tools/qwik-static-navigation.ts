@@ -34,9 +34,10 @@ export function qwikStaticNavigation(build: string): Plugin {
       edit('  if (elm) {\n    elm.scrollIntoView();', '  if (elm) {\n    elm.scrollIntoView({ behavior: "instant" });');
 
       if (production) {
-        code = `import { readStaticRouteData, routePath, DocumentNavigationRequired } from "/src/navigation/route-data.ts";\n${code}`;
+        code = `import { assertCurrentDeployment, readStaticRouteData, routePath, DocumentNavigationRequired } from "/src/navigation/route-data.ts";\n${code}`;
         edit('const loadClientData = async (url, element, opts) => {', `const loadClientData = async (url, element, opts) => {
   if (isBrowser && !opts?.action) {
+    assertCurrentDeployment();
     if (opts?.preloadRouteBundles !== false) preloadRouteBundles(url.pathname, 0.8);
     const text = await readStaticRouteData(url, opts?.isPrefetch);
     let data;
@@ -91,7 +92,7 @@ export function qwikStaticNavigation(build: string): Plugin {
           return;
         }`, `          if (!loadedRoute || !isSamePath(newURL, new URL(navigation.dest, location))) {
             loadedRoute = await loadRoutePromise;
-          }
+          }${production ? '\n          // The release check may finish while the destination modules load.\n          assertCurrentDeployment();' : ''}
         } catch {
           failed(new DocumentNavigationRequired());
           return;

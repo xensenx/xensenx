@@ -12,12 +12,12 @@ html:has(.solar-explorer-dialog[open]) { overflow: hidden; scrollbar-gutter: aut
   border: 0;
   overflow: hidden;
   overscroll-behavior: contain;
-  background: #0d1016;
-  color: #b7c4d6;
-  font: 13px/1.35 ui-sans-serif, system-ui, sans-serif;
+  background: var(--bg);
+  color: var(--reading-text);
+  font: 13px/1.35 var(--font-ui);
   user-select: none;
 }
-.solar-explorer-dialog::backdrop { background: #0d1016; }
+.solar-explorer-dialog::backdrop { background: var(--bg); }
 .solar-explorer-dialog #solar-canvas {
   display: block;
   width: 100%;
@@ -32,35 +32,33 @@ html:has(.solar-explorer-dialog[open]) { overflow: hidden; scrollbar-gutter: aut
   align-items: center;
   gap: 10px;
   pointer-events: none;
-  z-index: 10;
+  z-index: 30;
 }
 .solar-explorer-dialog .solar-action {
   appearance: none;
   pointer-events: auto;
-  min-height: 36px;
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   padding: 6px 11px;
-  font: 500 12px/1.2 ui-sans-serif, system-ui, sans-serif;
+  font: 500 12px/1.2 var(--font-ui);
   border: 1px solid rgba(186, 200, 220, 0.18);
   border-radius: 6px;
   background: rgba(13, 16, 22, 0.85);
-  color: #e3eaf3;
+  color: var(--text);
   cursor: pointer;
 }
+.solar-explorer-dialog .solar-action-icon { width: 44px; padding: 0; }
 .solar-explorer-dialog .solar-action[hidden] { display: none; }
 .solar-explorer-dialog .solar-action:hover { border-color: rgba(186, 200, 220, 0.4); }
 .solar-explorer-dialog button:focus-visible {
-  outline: 2px solid #e3eaf3;
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 .solar-explorer-dialog .solar-explorer-title {
-  color: #e3eaf3;
+  color: var(--text);
   text-shadow: 0 1px 6px rgba(0, 0, 0, 0.8);
-}
-.solar-explorer-dialog .solar-explorer-close {
-  position: absolute;
-  top: max(16px, env(safe-area-inset-top));
-  right: max(16px, env(safe-area-inset-right));
-  z-index: 30;
 }
 .solar-explorer-dialog .solar-explorer-status {
   position: absolute;
@@ -70,7 +68,7 @@ html:has(.solar-explorer-dialog[open]) { overflow: hidden; scrollbar-gutter: aut
   transform: translate(-50%, -50%);
   padding: 10px 14px;
   border-radius: 6px;
-  color: #e3eaf3;
+  color: var(--text);
   background: rgba(13, 16, 22, 0.9);
   text-align: center;
   pointer-events: none;
@@ -93,17 +91,16 @@ html:has(.solar-explorer-dialog[open]) { overflow: hidden; scrollbar-gutter: aut
   min-height: 32px;
   border: 0;
   background: transparent;
-  color: #b7c4d6;
-  font: 500 11px/1.35 ui-sans-serif, system-ui, sans-serif;
+  color: var(--muted);
+  font: 500 11px/1.35 var(--font-ui);
   text-shadow: 0 1px 4px #000;
   cursor: pointer;
 }
 .solar-explorer-dialog .solar-body-button:hover,
-.solar-explorer-dialog .solar-body-button[aria-current=true] { color: #fff; }
+.solar-explorer-dialog .solar-body-button[aria-current=true] { color: var(--text); }
 .solar-explorer-dialog .solar-body-button[data-kind=star][aria-current=true] { color: #ffd894; }
 @media (max-width: 560px) {
-  .solar-explorer-dialog .solar-explorer-header { left: 12px; top: 12px; }
-  .solar-explorer-dialog .solar-explorer-close { right: 12px; top: 12px; }
+  .solar-explorer-dialog .solar-explorer-header { left: max(12px, env(safe-area-inset-left)); top: max(12px, env(safe-area-inset-top)); }
   .solar-explorer-dialog .solar-body-nav { left: 12px; bottom: 10px; gap: 2px 7px; }
   .solar-explorer-dialog .solar-body-button { min-height: 44px; }
 }
