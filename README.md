@@ -56,17 +56,4 @@
   </ruby>
 </p>
 
-### Source code and original content
-
-The original website source code is source-available under the [PolyForm Internal Use License 1.0.0](LICENSE). The license grant applies only to the original website source code it covers.
-
-Unless explicitly licensed otherwise, original writings, essays, poems, literary works, research publications, artwork, illustrations, and visual identity assets are protected by copyright. All rights are reserved.
-
-The inclusion of these materials within this repository, including when they are embedded directly within source files, does not place them under the website's source code license.
-
-Visual identity assets explicitly distributed under the Visual Identity License or another applicable license retain those terms. Third-party materials and separately licensed works retain their respective licenses. Nothing in this notice restricts uses permitted by applicable copyright law.
-
-Refer to the website's [Terms of Use](https://xensenx.dev/terms/) and [Licenses](https://xensenx.dev/licenses/) pages for further information.
-
-See also the repository's [copyright and licensing scope notice](LICENSING.md).
 
